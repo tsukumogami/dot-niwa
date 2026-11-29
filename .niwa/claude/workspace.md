@@ -20,6 +20,7 @@ actually cloned; this table says what each public repo is for.
 | `koto` | Workflow orchestration engine for AI coding agents |
 | `niwa` | Workspace manager CLI |
 | `shirabe` | Workflow skills plugin |
+| `bunki` | Desktop app for starting and following agent tasks |
 | `dot-niwa` | Workspace configuration for the tsukumogami org |
 | `.github` | Org community health files |
 
