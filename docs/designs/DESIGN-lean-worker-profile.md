@@ -23,7 +23,7 @@ decision: |
 rationale: |
   A probe with a near-final drop list measured 37,549 first-call tokens
   against 58,886 for `worker`, saving about 21K (36%); the final list should
-  land near 37.3K (estimated). Nearly all the saving comes from `drop_tools`;
+  read 37,772 at the gating launch, 21,114 (36%) below. Nearly all the saving comes from `drop_tools`;
   the booleans alone measured no saving but remove connectors and bundled
   skills workers don't use. Keeping AskUserQuestion costs about 1.4K
   (estimated) and covers every launch path a person may attend without
@@ -173,6 +173,7 @@ same one-page brief and model and no skill or subagent use:
 | `worker` as it stands (window only) | 58,886 | 60,971 |
 | Window plus both booleans, no `drop_tools` | 60,973 | 63,088 |
 | Window, both booleans and a near-final `drop_tools` | 37,549 | 39,548 |
+| `worker-lean` as chosen (gating launch) | 37,772 | not read |
 
 The near-final probe saved 21,337 tokens at the first call, 36% of the
 `worker` figure. The booleans alone showed no measurable saving: their probe
@@ -187,9 +188,9 @@ estimated) and AskUserQuestion, and left ScheduleWakeup in place. Shirabe's
 `DESIGN-coordinate-entry-budget.md` measured ScheduleWakeup at 1,734 turn-0
 tokens. AskUserQuestion has no measured figure of its own; its tool
 definition comes to about 1.4K tokens at bytes/4. Adding those back, the
-chosen list should read about 37.3K at the first call (37,549 - 1,734 + 100
-+ 1,400), about 21.6K (37%) below `worker`. That adjustment is an estimate;
-the gating launch measures the final list (Implementation Approach).
+chosen list was estimated before the gating launch at about 37.3K (37,549 -
+1,734 + 100 + 1,400). The gating launch measured it at 37,772, 21,114 (36%)
+below `worker`.
 
 The booleans stay in the profile for what they remove, not for tokens: a
 worker has no use for the account's mail, calendar, drive or document
@@ -312,8 +313,8 @@ measured saving to clear a threshold.
 The launch passes when every check listed under Phase 1 of the
 Implementation Approach holds: the tools a worker needs are present and work,
 and the dropped items are gone while plugin skills stay listed. The
-first-call figure it measures replaces the 37.3K estimate for the final drop
-list. The trim only removes things workers never call, so a smaller saving
+first-call figure it measured, 37,772, replaced the pre-launch 37.3K
+estimate for the final drop list. The trim only removes things workers never call, so a smaller saving
 than estimated is still a saving and no reason to hold the change.
 
 #### Alternatives Considered
@@ -346,11 +347,15 @@ sections. Each option below is costed against that 1.4K estimate.
 #### Chosen: `worker-lean` keeps AskUserQuestion
 
 The default profile leaves AskUserQuestion loaded, so every launch that names
-no profile keeps it, attended or not. A worker nobody is attending behaves
-as it does today: if it asks, it waits until someone attaches. It costs
-about 1.4K (estimated) on every unprofiled launch, leaving about 21.6K of
-the measured trim. It needs no change outside this repo and no launcher has
+no profile keeps it, attended or not. It costs about 1.4K (estimated) on
+every unprofiled launch; the measured trim with it kept is 21,114. It needs no change outside this repo and no launcher has
 to know whether a person will attend.
+
+The gating launch found the tool present but not usable on its own. shirabe's
+pre-action guard denies AskUserQuestion in a session no person has typed in
+recently, so a lean worker nobody has typed into can't open the question.
+The tool becomes usable once a person attaches and types. That matches what
+it is kept for: a session a person works inside.
 
 The rest of the trim applies to attended sessions too. Seven past `/dispatch`
 launches, some with a person typing in them, made no call to Artifact, the
@@ -370,11 +375,11 @@ dispatched session launches it by hand with `niwa dispatch --profile worker`.
   workers and hand-written launches. But `/dispatch` ships with niwa, so it
   needs a niwa release, and it can't tell at launch whether the person will
   attach, so it would pick the attended profile for every launch. Naming
-  `worker` costs those launches the whole trim, about 21.6K; naming a second
+  `worker` costs those launches the whole trim, about 21.1K; naming a second
   trimmed profile with AskUserQuestion adds a profile to keep in step.
   coordinate's workers, which a person can also attach to, stay without it.
 - **Keep `worker` as the default and make the trim opt-in.** Costs every
-  unprofiled launch the whole saving, about 21.6K, to protect a 1.4K tool.
+  unprofiled launch the whole saving, about 21.1K, to protect a 1.4K tool.
 - **Drop AskUserQuestion and accept plain-text questions.** Saves the 1.4K
   (estimated), but it removes a tool people use in attended sessions today.
 
@@ -395,11 +400,10 @@ use, and the part a new key could safely remove is about 1K to 2K
 (estimated), so those keys wait for a measured launch that shows they'd
 matter.
 
-Result: a probe with a near-final drop list measured 37,549 tokens at the
-first call against 58,886 for `worker`, a saving of 21,337 (36%). The chosen
-list should land near 37.3K (estimated: it keeps AskUserQuestion, about
-1.4K, and drops ScheduleWakeup, measured at 1,734), returning about 21.6K of
-the 280,000 window to every worker and to every successor after a handover.
+Result: the gating launch on the chosen keys measured 37,772 tokens at the
+first call against 58,886 for `worker`, a saving of 21,114 (36%), returned
+from the 280,000 window to every worker and to every successor after a
+handover.
 
 ## Solution Architecture
 
@@ -510,16 +514,24 @@ brief. The brief has the worker:
    are in its tool list;
 4. confirm the six dropped names, the bundled skills and the account
    connectors are absent while the plugin skills are listed;
-5. ask one AskUserQuestion that a person answers after attaching with
-   `claude attach`, as an attended `/dispatch` session would.
+5. confirm the attended path: a person attaches with `claude attach` and
+   types one line, then the worker opens one AskUserQuestion and the person
+   answers it, as in an attended `/dispatch` session.
 
 Separately, a worker already recorded on `worker` is resumed and retasked
 once while the temporary profile exists, to confirm `worker` launches are
 untouched. Remove the temporary profile afterwards.
 
 The launch passes when all six checks hold. Its first-call figure replaces
-the 37.3K estimate. If a check fails, the failing key or name comes off the
-trim and the launch runs again.
+the pre-launch 37.3K estimate. If a check fails, the failing key or name
+comes off the trim and the launch runs again.
+
+The gating launch ran on a temporary copy of the `worker-lean` keys. It read
+37,772 at the first call, loaded a plugin skill, had every kept tool, lacked
+every dropped tool and bundled skill, and listed the plugin skills and the
+`/dispatch` skill. Without a person typing, shirabe's pre-action guard
+denied AskUserQuestion (Decision 5), which is why check 5 has the person
+type first. The Phase 2 PR repeats the attended check in that form.
 
 Deliverables:
 - A measured first-call figure for the final `worker-lean` keys.
@@ -595,10 +607,10 @@ after the first real dispatch.
 
 ### Positive
 
-- Every worker dispatched with no `--profile` starts with about 21K tokens
-  more working room in the 280,000 window (measured on the near-final list,
-  about 21.6K estimated for the final one), and so does every successor
-  after a handover, which pays the launch cost again.
+- Every worker dispatched with no `--profile` starts with 21,114 tokens
+  more working room in the 280,000 window (measured at the gating launch),
+  and so does every successor after a handover, which pays the launch cost
+  again.
 - The change needs no niwa code or release. It's two files in this repo. It
   can be backed out by pointing `default_dispatch_profile` back at `worker`
   and leaving the `worker-lean` table declared, so workers launched on it
@@ -611,12 +623,13 @@ after the first real dispatch.
 
 ### Negative
 
-- The final list's figure is an estimate (about 37.3K) until the gating
-  launch measures it; the measured 37,549 is for a list three names
-  different.
 - Unattended workers carry AskUserQuestion, about 1.4K (estimated), that
-  they don't use. A worker that calls it with nobody attending waits until
-  someone attaches, as it does today.
+  they can't use: shirabe's pre-action guard denies it until a person
+  attaches and types.
+- Some browser cost remains outside niwa's keys. With the browser tools
+  dropped, the system prompt still carries the Chrome automation guidance
+  section, and the `anthropic-skills:chrome-browser` skill is still listed.
+  Neither is measured, and no dispatch-profile key reaches either one.
 - A worker can't call any dropped tool. A future unit that needs one, such as
   publishing an artifact, has to dispatch with another profile or without the
   default.
