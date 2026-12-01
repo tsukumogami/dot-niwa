@@ -70,6 +70,16 @@ promote = ["GH_TOKEN", "GATE_MERGE_EXEMPT_INSTANCE", "REVIEW_SHADOW_SITES", "JEV
 
 # --- Sessions ---
 
+# The profile a `niwa dispatch` takes when it doesn't name one with --profile,
+# so every dispatch gets a Claude Code compaction window without its brief
+# asking for one. An explicit --profile still wins. A Codex dispatch skips the
+# default, since the window is a Claude Code setting, and a session started by
+# hand, outside `niwa dispatch`, takes no profile. niwa refuses to load this
+# file when the default names a profile that isn't declared under
+# [session.dispatch_profiles]. Needs niwa 0.45.0.
+[session]
+default_dispatch_profile = "worker"
+
 # What `niwa dispatch` moves into and out of a worker's environment. The
 # dispatcher's koto anchor reaches the worker, so the worker's own anchor
 # records who dispatched it. The launching shell's KOTO_ANCHOR is dropped, so a
@@ -78,9 +88,9 @@ promote = ["GH_TOKEN", "GATE_MERGE_EXEMPT_INSTANCE", "REVIEW_SHADOW_SITES", "JEV
 passthrough = ["KOTO_DISPATCHER_ANCHOR"]
 unset = ["KOTO_ANCHOR"]
 
-# The worker's Claude Code compaction window, taken by a `niwa dispatch
-# --profile worker`. No default profile is set, so a dispatch without
-# --profile, a coordinator's included, launches with no window. niwa renders
+# The worker's Claude Code compaction window. This is the workspace's default
+# profile (see [session] above), so a `niwa dispatch` with no --profile takes
+# it and its window, as does a `niwa dispatch --profile worker`. niwa renders
 # it into the launch --settings env block only. Needs niwa 0.45.0.
 [session.dispatch_profiles.worker]
 auto_compact_window = 280000
@@ -102,8 +112,9 @@ auto_compact_window = 280000
 # account's connectors. It keeps AskUserQuestion, which niwa's guide drops,
 # because people work inside this workspace's dispatched coordinators and get
 # asked questions there. A leading slash invocation in the dispatch prompt
-# still reaches its skill with Skill denied. Every other dispatch, and every
-# session started by hand, launches as before. Needs niwa 0.45.0.
+# still reaches its skill with Skill denied. Every other dispatch that names
+# no profile takes the `worker` default above, and a session started by hand
+# still launches with no profile. Needs niwa 0.45.0.
 [session.dispatch_profiles.coordinator]
 auto_compact_window = 280000
 drop_tools = ["Artifact", "Workflow", "SendFeedback", "ReportFindings",
