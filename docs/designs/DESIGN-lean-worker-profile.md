@@ -88,6 +88,9 @@ whether any remaining cost is worth a new niwa key.
   with their basis until a launch on the new profile measures them.
 - **Unprofiled sessions don't change.** A session started by hand, and any
   dispatch that names another profile, launch as before.
+- **Recorded launches stay resumable.** niwa refuses to resume or retask a
+  worker whose recorded profile was removed or had its drops changed, so the
+  change must not alter a profile that live workers were launched on.
 - **The config test stays exact.** `tests/session-config.test.sh` pins the
   `[session]` shape byte for byte, and the change updates that pin rather
   than loosening it.
@@ -108,7 +111,7 @@ Skill (5 calls) and EnterWorktree (5 calls).
 Key assumptions:
 
 - `disableBundledSkills` leaves plugin skills listed. niwa's docs imply this
-  without stating it; the gating launch in Decision 2 confirms it.
+  without stating it; the gating launch in Decision 4 confirms it.
 - A deny rule naming `mcp__claude-in-chrome` removes all of that server's
   tools, and does nothing on a host where the server isn't present.
 - No skill a worker runs unattended calls AskUserQuestion or ScheduleWakeup.
@@ -120,7 +123,6 @@ Key assumptions:
 #### Chosen: All three keys, with a worker-shaped drop list
 
 ```toml
-[session.dispatch_profiles.worker]
 auto_compact_window = 280000
 drop_tools = ["Artifact", "Workflow", "SendFeedback", "ReportFindings",
               "AskUserQuestion", "ScheduleWakeup", "mcp__claude-in-chrome"]
@@ -128,7 +130,7 @@ drop_bundled_skills = true
 drop_account_connectors = true
 ```
 
-niwa measured its coordinator trim, which uses all three keys and also denies
+Decision 2 settles which profile table carries these keys. niwa measured its coordinator trim, which uses all three keys and also denies
 Skill and EnterWorktree, at about 51.5K to 21.2K turn-0 tokens, about 10K of
 that from Skill alone. The worker keeps Skill and EnterWorktree, so it can
 take the rest of that trim. Estimated saving: 15K to 20K tokens off a first
@@ -160,34 +162,49 @@ the new profile replaces it with a measured figure (Implementation Approach).
 
 Resolved inline.
 
-Every `niwa dispatch` that names no `--profile` takes `worker`, and most
-dispatches name none. niwa refuses to resume or retask a record
-whose profile is no longer declared, so a profile declared once has to stay
-declared.
+Every `niwa dispatch` that names no `--profile` takes the workspace's
+`default_dispatch_profile`, today `worker`, and most dispatches name none.
+niwa checks a resumed or retasked worker's recorded settings against the
+current config, and refuses when the recorded profile was removed or its
+drops changed (niwa's `docs/guides/dispatch-profiles.md`). So editing
+`worker` itself would leave every worker launched before the change unable to
+resume or take a retask until it was dispatched afresh.
+
+This question was first settled as an in-place change to `worker`. The
+security review in Phase 5 found the resume refusal above, and the question
+was resolved again with it as a constraint.
 
 Key assumptions:
 
 - A gating launch can run from a temporary profile outside this repo, so the
   repo never carries a trial profile.
+- Few dispatches name `--profile worker` explicitly, and those can move to
+  the new profile on their own.
 
-#### Chosen: Change `worker` in place, gated on a measured launch
+#### Chosen: A new `worker-lean` profile, made the default in the same change
 
-The trim goes into the existing `worker` table. Before the change merges, a
-launch from a temporary profile with the same keys measures the first-call
-figure and shows a worker can still load a skill mid-run, enter a worktree
-and message whoever launched it. Only an in-place change reaches the
-unprofiled dispatches that pay the cost, and it adds no profile that has to
-stay declared. The trim removes only things workers never call, so a resumed
-worker that picks it up loses nothing it uses.
+The trim goes into a new `[session.dispatch_profiles.worker-lean]` table, and
+`default_dispatch_profile` changes from `worker` to `worker-lean` in the same
+change. Every dispatch that names no profile gets the trim from then on, and
+`worker` stays declared and unchanged, so every recorded launch on it still
+resumes and takes retasks. This is the pattern the workspace already uses
+for its coordinator: `coordinator` carries the trim, and `coordinator-window`
+stays declared because recorded launches name it.
+
+Before the change merges, a launch from a temporary profile with the same
+keys measures the first-call figure and checks that a worker keeps what it
+needs (Decision 4).
 
 #### Alternatives Considered
 
-- **A new `worker-lean` profile that dispatches opt into with `--profile`.**
-  Misses every dispatch that names no profile, which is most of them, and
-  leaves a second worker profile declared for good.
-- **A new profile now and a default flip later.** Two changes and the same
-  permanent extra profile, for safety the gating launch already gives before
-  merge.
+- **Change `worker` in place.** Reaches the same dispatches with no new
+  profile, but niwa refuses to resume or retask every in-flight worker whose
+  record names `worker` until it's dispatched afresh.
+- **A new profile that dispatches opt into with `--profile`, default
+  unchanged.** Keeps old records working but misses every dispatch that names
+  no profile, which is most of them.
+- **A new profile now and a default flip later.** Two changes for nothing the
+  single change doesn't already give.
 
 ### Decision 3: Whether a new niwa profile key is worth it now
 
@@ -252,13 +269,15 @@ still a saving and no reason to hold the change.
 
 ## Decision Outcome
 
-The `worker` profile in `.niwa/workspace.toml` takes the same three trim keys
-the `coordinator` profile already uses, with a drop list shaped for workers:
-it removes six built-in tools no worker calls plus the browser MCP server,
-and keeps Skill and EnterWorktree, which workers do call. The change is made
-in place, so every unprofiled dispatch gets it, and it merges only after a
-launch from a temporary profile with the same keys measures the first call
-and shows the tools workers need still work. No niwa change is needed. The
+A new `worker-lean` profile in `.niwa/workspace.toml` takes the same three
+trim keys the `coordinator` profile already uses, with a drop list shaped for
+workers: it removes six built-in tools no worker calls plus the browser MCP
+server, and keeps Skill and EnterWorktree, which workers do call. The same
+change makes `worker-lean` the default dispatch profile, so every unprofiled
+dispatch gets the trim, and leaves `worker` declared and unchanged, so
+workers already launched on it still resume and take retasks. It merges only
+after a launch from a temporary profile with the same keys measures the
+first call and shows the tools workers need still work. No niwa change is needed. The
 costs the existing keys can't reach are mostly things workers use, and the
 part a new key could safely remove is about 1K to 2K (estimated), so those
 keys wait for a measured launch that shows they'd matter.
@@ -272,19 +291,22 @@ launch measures it.
 
 ### Overview
 
-The change is config only. The `[session.dispatch_profiles.worker]` table in
-`.niwa/workspace.toml` gains the three trim keys. niwa already renders them
-into the launch `--settings` document of every dispatch that takes the
+The change is config only. `.niwa/workspace.toml` gains a
+`[session.dispatch_profiles.worker-lean]` table with the window and the three
+trim keys, and `default_dispatch_profile` names it. niwa already renders the
+keys into the launch `--settings` document of every dispatch that takes the
 profile, so no niwa code changes and no niwa release is needed. The existing
 `niwa` floor for profiles (0.45.0) already covers all four keys.
 
 ### Components
 
-- **`.niwa/workspace.toml`, `[session.dispatch_profiles.worker]`.** The table
-  becomes:
+- **`.niwa/workspace.toml`, `[session]`.** `default_dispatch_profile` changes
+  from `"worker"` to `"worker-lean"`, and the comment above it says so.
+- **`.niwa/workspace.toml`, `[session.dispatch_profiles.worker-lean]`.** A new
+  table:
 
   ```toml
-  [session.dispatch_profiles.worker]
+  [session.dispatch_profiles.worker-lean]
   auto_compact_window = 280000
   drop_tools = ["Artifact", "Workflow", "SendFeedback", "ReportFindings",
                 "AskUserQuestion", "ScheduleWakeup", "mcp__claude-in-chrome"]
@@ -292,14 +314,18 @@ profile, so no niwa code changes and no niwa release is needed. The existing
   drop_account_connectors = true
   ```
 
-  The comment above it is rewritten to say what the trim drops, that it keeps
-  Skill and EnterWorktree because workers call them, and how it differs from
-  the `coordinator` trim.
+  Its comment says what the trim drops, that it keeps Skill and EnterWorktree
+  because workers call them, and how it differs from the `coordinator` trim.
+- **`.niwa/workspace.toml`, `[session.dispatch_profiles.worker]`.** The table
+  is unchanged. Its comment is rewritten to say it stays declared because
+  recorded launches name it, as the `coordinator-window` comment does.
 - **`tests/session-config.test.sh`.** The `want` literal (line 108) pins the
-  whole `[session]` shape as sorted-key JSON. Its `worker` entry becomes
-  `{"auto_compact_window": 280000, "drop_account_connectors": true,
-  "drop_bundled_skills": true, "drop_tools": [...]}`, with the list in the
-  order the TOML declares it. The test stays an exact match.
+  whole `[session]` shape as sorted-key JSON. It changes in two places:
+  `"default_dispatch_profile": "worker-lean"`, and a new `"worker-lean"` entry
+  in `dispatch_profiles`, `{"auto_compact_window": 280000,
+  "drop_account_connectors": true, "drop_bundled_skills": true,
+  "drop_tools": [...]}`, with the list in the order the TOML declares it. The
+  `worker` entry stays as it is. The test stays an exact match.
 - **niwa, unchanged.** `drop_tools` becomes `permissions.deny`,
   `drop_bundled_skills` becomes `disableBundledSkills`, and
   `drop_account_connectors` becomes `ENABLE_CLAUDEAI_MCP_SERVERS=false` in the
@@ -307,8 +333,8 @@ profile, so no niwa code changes and no niwa release is needed. The existing
 
 ### Key Interfaces
 
-- **The worker's launch settings document.** After the change, a worker's
-  `--settings` document carries `permissions.deny` with the seven names above,
+- **The worker's launch settings document.** After the change, an
+  unprofiled dispatch's `--settings` document carries `permissions.deny` with the seven names above,
   `disableBundledSkills: true`, and `ENABLE_CLAUDEAI_MCP_SERVERS=false` beside
   `CLAUDE_CODE_AUTO_COMPACT_WINDOW=280000` in `env`. Everything else in it
   (`enabledMcpjsonServers`, remote control, message acceptance, hooks) is
@@ -316,14 +342,15 @@ profile, so no niwa code changes and no niwa release is needed. The existing
 - **niwa's load and dispatch checks.** Every name on the list matches niwa's
   tool-name grammar, none is ToolSearch or CronCreate, and the profile both
   sets and drops, so niwa loads it and dispatches with it.
-- **Resume and retask.** niwa keeps a launch's recorded window on resume and
-  retask, and checks the recorded profile against the current config. A
-  worker launched before the change and resumed after it takes the profile as
-  the config now declares it; the trim removes nothing a worker calls.
+- **Resume and retask.** niwa checks a recorded launch's settings against the
+  current config and refuses when its profile was removed or its drops
+  changed. A worker launched on `worker` before the change still matches
+  `worker`, which is unchanged, so it resumes and takes retasks as before. A
+  worker launched on `worker-lean` resumes on `worker-lean`.
 
 ### Data Flow
 
-`niwa dispatch` with no `--profile` resolves `worker` from
+`niwa dispatch` with no `--profile` resolves `worker-lean` from
 `default_dispatch_profile`, builds the settings document with the profile's
 entries, and launches Claude Code with it. Claude Code removes the denied
 tools and their prompt paragraphs, skips its bundled skills and the account's
@@ -355,10 +382,13 @@ Deliverables:
 
 ### Phase 2: Profile change
 
-Edit the `worker` table and its comment in `.niwa/workspace.toml`, and update
-the `want` literal in `tests/session-config.test.sh`. Run
-`bash tests/session-config.test.sh` locally and in CI. The PR body carries the
-gating launch's figure.
+Add the `worker-lean` table, point `default_dispatch_profile` at it, and
+rewrite the comments on `[session]`, `worker` and `worker-lean` in
+`.niwa/workspace.toml`. Update the `want` literal in
+`tests/session-config.test.sh`. Run `bash tests/session-config.test.sh`
+locally and in CI. The PR body carries the gating launch's first-call figure
+and the Claude Code and niwa versions it ran on, and nothing else from that
+launch.
 
 Deliverables:
 - `.niwa/workspace.toml`
@@ -388,8 +418,12 @@ Not written yet: a later /design phase replaces this line.
   successor after a handover, which pays the launch cost again.
 - The change needs no niwa code or release. It's two files in this repo and
   can be reverted the same way.
-- Dropping AskUserQuestion turns "a dispatched worker routes questions to its
-  launcher" from a brief rule into a property of the launch.
+- Workers already running on `worker` aren't disturbed: their recorded
+  profile is unchanged, so they resume and take retasks as before.
+- A worker on the new default no longer sees AskUserQuestion, so it can't
+  stall on a question nobody is there to answer. That's a default, not a
+  guarantee: a session that keeps Bash can still dispatch a child with
+  another profile or none.
 
 ### Negative
 
@@ -404,13 +438,20 @@ Not written yet: a later /design phase replaces this line.
   change what they remove.
 - The largest itemized cost, the plugin skill listing, stays. So do the
   agent-type list and the CLAUDE.md files.
+- The workspace declares one more profile, and `worker` can't be removed
+  while any recorded launch names it.
+- A dispatch that names `--profile worker` explicitly keeps the untrimmed
+  launch until it's changed to name `worker-lean` or no profile.
 
 ### Mitigations
 
 - The gating launch measures the saving and checks the kept capabilities
   before the change merges, and Phase 3 measures it again on a real worker.
-- A unit that needs a dropped tool can name another declared profile with
-  `--profile`; the trim is a convenience, not a permission boundary.
+- A unit that needs a dropped tool can name `worker` with `--profile`; the
+  trim is a context saving, not a permission boundary.
+- The comment on `worker` says why it stays declared, as the
+  `coordinator-window` comment already does, so a later cleanup doesn't
+  remove it while records still name it.
 - niwa's dispatch-profiles guide carries live checks with the Claude Code
   version they last passed on, which flags a behaviour change in the switches
   this profile relies on.
