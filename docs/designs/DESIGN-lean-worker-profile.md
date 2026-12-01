@@ -12,19 +12,22 @@ problem: |
   handover.
 decision: |
   Add a `worker-lean` dispatch profile to `.niwa/workspace.toml` with the
-  compaction window, both trim booleans and a `drop_tools` list of six
+  compaction window, both trim booleans and a `drop_tools` list of five
   built-in tools no worker calls (Artifact, Workflow, SendFeedback,
-  ReportFindings, AskUserQuestion, ScheduleWakeup) plus the browser MCP
-  server, keeping Skill and EnterWorktree. Make it the default dispatch
-  profile in the same change and leave `worker` declared and unchanged so
-  existing launches still resume. A gating launch on a temporary profile
-  checks the kept tools before merge. No new niwa key.
+  ReportFindings, ScheduleWakeup) plus the browser MCP server. It keeps
+  Skill and EnterWorktree, which workers call, and AskUserQuestion, which a
+  person attending an unprofiled launch answers. Make it the default
+  dispatch profile in the same change and leave `worker` declared and
+  unchanged so existing launches still resume. A gating launch on a
+  temporary profile checks the kept tools before merge. No new niwa key.
 rationale: |
   A probe with a near-final drop list measured 37,549 first-call tokens
   against 58,886 for `worker`, saving about 21K (36%); the final list should
-  land near 35.9K (estimated). Nearly all the saving comes from `drop_tools`;
+  land near 37.3K (estimated). Nearly all the saving comes from `drop_tools`;
   the booleans alone measured no saving but remove connectors and bundled
-  skills workers don't use. A new profile rather than an edit to `worker`
+  skills workers don't use. Keeping AskUserQuestion costs about 1.4K
+  (estimated) and covers every launch path a person may attend without
+  changing any launcher. A new profile rather than an edit to `worker`
   keeps recorded launches resumable. New niwa keys could safely remove only
   about 1K to 2K more, so they wait for a measured need.
 decision_provenance: inline-resolved
@@ -111,8 +114,12 @@ whether any remaining cost is worth a new niwa key.
   pays for its design, code, tests and release.
 - **Every saving has a figure behind it.** Estimates are marked as estimates
   with their basis until a launch on the new profile measures them.
-- **Unprofiled sessions don't change.** A session started by hand, and any
-  dispatch that names another profile, launch as before.
+- **Sessions outside the default don't change.** A session started by hand
+  with `claude`, and any dispatch that names another profile, launch as
+  before.
+- **A person at the prompt can still be asked.** Some launches that name no
+  profile are sessions a person works inside, and they keep the structured
+  question tool those people answer.
 - **Recorded launches stay resumable.** niwa refuses to resume or retask a
   worker whose recorded profile was removed or had its drops changed, so the
   change must not alter a profile that live workers were launched on.
@@ -131,7 +138,9 @@ The three existing keys each remove something workers never use, but
 names go on the list. Workers made zero calls to Artifact, Workflow,
 SendFeedback, ReportFindings, AskUserQuestion or ScheduleWakeup across seven
 transcripts, and none to any bundled skill or account connector. They did call
-Skill (5 calls) and EnterWorktree (5 calls).
+Skill (5 calls) and EnterWorktree (5 calls). AskUserQuestion is the exception
+among the unused tools: a session with no profile named isn't always
+unattended, so it stays (Decision 5).
 
 Key assumptions:
 
@@ -139,18 +148,17 @@ Key assumptions:
   without stating it; the gating launch in Decision 4 confirms it.
 - A deny rule naming `mcp__claude-in-chrome` removes all of that server's
   tools, and does nothing on a host where the server isn't present.
-- No skill a worker runs unattended calls AskUserQuestion or ScheduleWakeup.
-  A dispatched worker has no one at its prompt and routes questions to
-  whoever launched it. No skill in the shirabe, koto or workspace plugins
-  names ScheduleWakeup, and niwa's own launch check found its keep-alive arms
-  with CronCreate, which a profile can't drop, not ScheduleWakeup.
+- No skill a worker runs calls ScheduleWakeup. No skill in the shirabe, koto
+  or workspace plugins names it, and niwa's own launch check found its
+  keep-alive arms with CronCreate, which a profile can't drop, not
+  ScheduleWakeup.
 
 #### Chosen: All three keys, with a worker-shaped drop list
 
 ```toml
 auto_compact_window = 280000
 drop_tools = ["Artifact", "Workflow", "SendFeedback", "ReportFindings",
-              "AskUserQuestion", "ScheduleWakeup", "mcp__claude-in-chrome"]
+              "ScheduleWakeup", "mcp__claude-in-chrome"]
 drop_bundled_skills = true
 drop_account_connectors = true
 ```
@@ -173,13 +181,15 @@ connectors' tools are deferred names that cost little. That probe did confirm
 the connectors were gone from the tool list. Nearly all of the saving comes
 from `drop_tools`, which removes whole prompt paragraphs.
 
-The near-final probe's drop list differed from the chosen one in two names:
-it denied a user-level plugin MCP server (about 100 tokens, estimated) and
-left ScheduleWakeup in place. Shirabe's `DESIGN-coordinate-entry-budget.md`
-measured ScheduleWakeup at 1,734 turn-0 tokens. So the chosen list should
-read about 1.6K below the probe, near 35.9K at the first call and about 23K
-below `worker`. That adjustment is an estimate; the gating launch measures
-the final list (Implementation Approach).
+The near-final probe's drop list differed from the chosen one in three
+names. It denied a user-level plugin MCP server (about 100 tokens,
+estimated) and AskUserQuestion, and left ScheduleWakeup in place. Shirabe's
+`DESIGN-coordinate-entry-budget.md` measured ScheduleWakeup at 1,734 turn-0
+tokens. AskUserQuestion has no measured figure of its own; its tool
+definition comes to about 1.4K tokens at bytes/4. Adding those back, the
+chosen list should read about 37.3K at the first call (37,549 - 1,734 + 100
++ 1,400), about 21.6K (37%) below `worker`. That adjustment is an estimate;
+the gating launch measures the final list (Implementation Approach).
 
 The booleans stay in the profile for what they remove, not for tokens: a
 worker has no use for the account's mail, calendar, drive or document
@@ -302,7 +312,7 @@ measured saving to clear a threshold.
 The launch passes when every check listed under Phase 1 of the
 Implementation Approach holds: the tools a worker needs are present and work,
 and the dropped items are gone while plugin skills stay listed. The
-first-call figure it measures replaces the 35.9K estimate for the final drop
+first-call figure it measures replaces the 37.3K estimate for the final drop
 list. The trim only removes things workers never call, so a smaller saving
 than estimated is still a saving and no reason to hold the change.
 
@@ -310,15 +320,60 @@ than estimated is still a saving and no reason to hold the change.
 
 - **Require the final list to reach a set saving, such as 20K.** The
   near-final probe already measured about 21K, and the final list differs by
-  two names. A threshold would hold back a change that costs workers nothing
-  over run-to-run variation, and gives no reason to drop any one key.
+  three names. A threshold would hold back a change that costs workers
+  nothing over run-to-run variation, and gives no reason to drop any one key.
+
+### Decision 5: How sessions with a person at the prompt keep AskUserQuestion
+
+Resolved inline. It came from review of who is at the prompt of a launch
+that names no profile.
+
+Not every launch that names no profile is unattended. The workspace's root
+`/dispatch` skill launches with no `--profile`, and people use it to start
+sessions they then work inside through `claude attach`: exploration and
+design chats, and runs where the person accepts the result in the session.
+shirabe's coordinate skill also launches its non-coordinator workers with no
+profile, and a worker that stops for input shows as awaiting input, which a
+person answers by attaching. The Solution Architecture lists each launch
+path. A session that loses AskUserQuestion can still ask in plain text, but
+it loses the structured question a person answers by picking an option.
+
+AskUserQuestion has no measured figure of its own. Its tool definition comes
+to about 1.4K tokens at bytes/4, and shirabe's entry-budget design measured
+it only as part of a 5.3K group with ReadNotifications and two system-prompt
+sections. Each option below is costed against that 1.4K estimate.
+
+#### Chosen: `worker-lean` keeps AskUserQuestion
+
+The default profile leaves AskUserQuestion loaded, so every launch that names
+no profile keeps it, attended or not. A worker nobody is attending behaves
+as it does today: if it asks, it waits until someone attaches. It costs
+about 1.4K (estimated) on every unprofiled launch, leaving about 21.6K of
+the measured trim. It needs no change outside this repo and no launcher has
+to know whether a person will attend.
+
+#### Alternatives Considered
+
+- **Drop AskUserQuestion in `worker-lean` and have `/dispatch` name a
+  profile that keeps it.** Saves the 1.4K (estimated) on coordinate's
+  workers and hand-written launches. But `/dispatch` ships with niwa, so it
+  needs a niwa release, and it can't tell at launch whether the person will
+  attach, so it would pick the attended profile for every launch. Naming
+  `worker` costs those launches the whole trim, about 21.6K; naming a second
+  trimmed profile with AskUserQuestion adds a profile to keep in step.
+  coordinate's workers, which a person can also attach to, stay without it.
+- **Keep `worker` as the default and make the trim opt-in.** Costs every
+  unprofiled launch the whole saving, about 21.6K, to protect a 1.4K tool.
+- **Drop AskUserQuestion and accept plain-text questions.** Saves the 1.4K
+  (estimated), but it removes a tool people use in attended sessions today.
 
 ## Decision Outcome
 
 A new `worker-lean` profile in `.niwa/workspace.toml` takes the same three
 trim keys the `coordinator` profile already uses, with a drop list shaped for
-workers: it removes six built-in tools no worker calls plus the browser MCP
-server, and keeps Skill and EnterWorktree, which workers do call. The same
+workers: it removes five built-in tools no worker calls plus the browser MCP
+server, and keeps Skill and EnterWorktree, which workers call, and
+AskUserQuestion, which a person attending an unprofiled launch answers. The same
 change makes `worker-lean` the default dispatch profile, so every unprofiled
 dispatch gets the trim, and leaves `worker` declared and unchanged, so
 workers already launched on it still resume and take retasks. It merges only
@@ -331,9 +386,9 @@ matter.
 
 Result: a probe with a near-final drop list measured 37,549 tokens at the
 first call against 58,886 for `worker`, a saving of 21,337 (36%). The chosen
-list should land about 1.6K lower, near 35.9K (an estimate from shirabe's
-measured ScheduleWakeup cost), returning about 23K of the 280,000 window to
-every worker and to every successor after a handover.
+list should land near 37.3K (estimated: it keeps AskUserQuestion, about
+1.4K, and drops ScheduleWakeup, measured at 1,734), returning about 21.6K of
+the 280,000 window to every worker and to every successor after a handover.
 
 ## Solution Architecture
 
@@ -357,13 +412,14 @@ profile, so no niwa code changes and no niwa release is needed. The existing
   [session.dispatch_profiles.worker-lean]
   auto_compact_window = 280000
   drop_tools = ["Artifact", "Workflow", "SendFeedback", "ReportFindings",
-                "AskUserQuestion", "ScheduleWakeup", "mcp__claude-in-chrome"]
+                "ScheduleWakeup", "mcp__claude-in-chrome"]
   drop_bundled_skills = true
   drop_account_connectors = true
   ```
 
   Its comment says what the trim drops, that it keeps Skill and EnterWorktree
-  because workers call them, how it differs from the `coordinator` trim, and
+  because workers call them and AskUserQuestion because a person may attend
+  an unprofiled launch, how it differs from the `coordinator` trim, and
   that changing its drops later refuses the resume of workers launched on it,
   so a later change goes into a new profile the same way this one does.
 - **`.niwa/workspace.toml`, `[session.dispatch_profiles.worker]`.** The table
@@ -385,8 +441,8 @@ profile, so no niwa code changes and no niwa release is needed. The existing
 
 - **The worker's launch settings document.** After the change, an
   unprofiled dispatch's `--settings` document carries `permissions.deny`
-  with the seven names above,
-  `disableBundledSkills: true`, and `ENABLE_CLAUDEAI_MCP_SERVERS=false` beside
+  with the six names above, `disableBundledSkills: true`, and
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false` beside
   `CLAUDE_CODE_AUTO_COMPACT_WINDOW=280000` in `env`. Everything else in it
   (`enabledMcpjsonServers`, remote control, message acceptance, hooks) is
   unchanged.
@@ -398,6 +454,25 @@ profile, so no niwa code changes and no niwa release is needed. The existing
   changed. A worker launched on `worker` before the change still matches
   `worker`, which is unchanged, so it resumes and takes retasks as before. A
   worker launched on `worker-lean` resumes on `worker-lean`.
+
+### Launch paths
+
+Each path that launches a session in this workspace, read from its launch
+line, and the profile it gets after the change:
+
+| Launch path | Launch line | Profile after the change | A person at the prompt |
+|-------------|-------------|--------------------------|------------------------|
+| Root `/dispatch` skill (niwa `internal/workspace/rootskills/dispatch/SKILL.md`) | `niwa dispatch "<prompt>" --name <topic> --brief <path> --detach`, no `--profile` | `worker-lean` | Often: the person attaches with `claude attach`, or leaves out `--detach` to start inside it |
+| shirabe coordinate `scripts/dispatch-worker.sh`, launches whose entry point is coordinate (a coordinator or its successor) | `--profile coordinator` when the launch names none | `coordinator`, unchanged | Sometimes, as today |
+| shirabe coordinate `scripts/dispatch-worker.sh`, other workers | no `--profile` unless the launch names one | `worker-lean` | When the worker is awaiting input and someone attaches |
+| Hand-written `niwa dispatch` with no flag | none | `worker-lean` | Depends on the person |
+| Hand-written `niwa dispatch --profile worker` | `--profile worker` | `worker`, unchanged | Depends on the person |
+| Hand-written `niwa dispatch --profile coordinator` | `--profile coordinator` | `coordinator`, unchanged | Depends on the person |
+| Hand-written `niwa dispatch --no-profile` | `--no-profile` | none, unchanged | Depends on the person |
+| Resume or retask of a recorded launch | recorded profile | the recorded profile | As recorded |
+
+niwa applies `default_dispatch_profile` only inside `niwa dispatch`. The
+bunki and koto repos have no code that runs it.
 
 ### Data Flow
 
@@ -420,19 +495,19 @@ brief. The brief has the worker:
 
 1. read its own first-call context the same way as the probes;
 2. load a skill mid-run through the Skill tool;
-3. confirm EnterWorktree, Agent, SendMessage and ListAgents are in its tool
-   list;
-4. confirm the seven dropped names, the bundled skills and the account
+3. confirm EnterWorktree, Agent, SendMessage, ListAgents and AskUserQuestion
+   are in its tool list;
+4. confirm the six dropped names, the bundled skills and the account
    connectors are absent while the plugin skills are listed;
-5. send a blocking question to whoever launched it by SendMessage, standing
-   in for the AskUserQuestion it no longer has.
+5. ask one AskUserQuestion that a person answers after attaching with
+   `claude attach`, as an attended `/dispatch` session would.
 
 Separately, a worker already recorded on `worker` is resumed and retasked
 once while the temporary profile exists, to confirm `worker` launches are
 untouched. Remove the temporary profile afterwards.
 
 The launch passes when all six checks hold. Its first-call figure replaces
-the 35.9K estimate. If a check fails, the failing key or name comes off the
+the 37.3K estimate. If a check fails, the failing key or name comes off the
 trim and the launch runs again.
 
 Deliverables:
@@ -482,9 +557,10 @@ browser server or the account's connectors, which narrows what an injected
 instruction could reach directly. That's incidental and shouldn't be relied
 on.
 
-Dispatches that name no profile take the trimmed profile, so a coordinator
-dispatched without a flag would lose AskUserQuestion. Coordinator dispatches
-keep naming their own profile, as they do today. The `worker` profile stays
+Dispatches that name no profile take the trimmed profile. It keeps
+AskUserQuestion, so a person attending one of those sessions can still be
+asked a structured question (Decision 5). Coordinator dispatches keep naming
+their own profile, as they do today. The `worker` profile stays
 declared and unchanged, so niwa's resume check fails closed instead of
 relaunching a worker under settings the config no longer describes. Once
 records name `worker-lean`, changing its drops refuses their resume too,
@@ -510,26 +586,26 @@ after the first real dispatch.
 
 - Every worker dispatched with no `--profile` starts with about 21K tokens
   more working room in the 280,000 window (measured on the near-final list,
-  about 23K estimated for the final one), and so does every successor after a
-  handover, which pays the launch cost again.
+  about 21.6K estimated for the final one), and so does every successor
+  after a handover, which pays the launch cost again.
 - The change needs no niwa code or release. It's two files in this repo. It
   can be backed out by pointing `default_dispatch_profile` back at `worker`
   and leaving the `worker-lean` table declared, so workers launched on it
   still resume.
 - Workers already running on `worker` aren't disturbed: their recorded
   profile is unchanged, so they resume and take retasks as before.
-- A worker on the new default no longer sees AskUserQuestion, so it can't
-  stall on a question nobody is there to answer. That's a default, not a
-  guarantee: a session that keeps Bash can still dispatch a child with
-  another profile or none.
+- Sessions a person works inside, such as those the root `/dispatch` skill
+  starts, keep AskUserQuestion, and no launcher has to know at launch
+  whether someone will attend.
 
 ### Negative
 
-- The final list's figure is an estimate (about 35.9K) until the gating
-  launch measures it; the measured 37,549 is for a list two names different.
-- A worker loses its structured way to ask a question. It has to send a
-  blocking question to whoever launched it as a message, which the gating
-  launch checks.
+- The final list's figure is an estimate (about 37.3K) until the gating
+  launch measures it; the measured 37,549 is for a list three names
+  different.
+- Unattended workers carry AskUserQuestion, about 1.4K (estimated), that
+  they don't use. A worker that calls it with nobody attending waits until
+  someone attaches, as it does today.
 - A worker can't call any dropped tool. A future unit that needs one, such as
   publishing an artifact, has to dispatch with another profile or without the
   default.
@@ -554,7 +630,7 @@ after the first real dispatch.
   remove it while records still name it.
 - niwa's dispatch-profiles guide carries live checks of the three switches
   with the Claude Code version they last passed on. They cover the switches,
-  not this profile's seven names; a drift in those costs context, not
+  not this profile's six names; a drift in those costs context, not
   safety, and the next measured launch shows it.
 - Decision 3 names the condition under which a new niwa key for the plugin
   listing is worth reopening, with the candidate keys and their estimated
