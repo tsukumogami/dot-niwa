@@ -352,6 +352,17 @@ about 1.4K (estimated) on every unprofiled launch, leaving about 21.6K of
 the measured trim. It needs no change outside this repo and no launcher has
 to know whether a person will attend.
 
+The rest of the trim applies to attended sessions too. Seven past `/dispatch`
+launches, some with a person typing in them, made no call to Artifact, the
+browser tools, an account connector or a bundled skill. Across 4,508 sessions
+where a person typed, Artifact was called in 4, an account connector in 1,
+the browser tools in 13, and a bundled skill once. Artifact and the browser
+tools sit inside the measured `drop_tools` saving at roughly 5K and 1K to
+1.5K (estimates from their definitions at bytes/4); the two booleans measured
+no saving and stay to keep the account's mail, drive and calendar out of
+sessions that mostly run unattended. A person who wants any dropped tool in a
+dispatched session launches it by hand with `niwa dispatch --profile worker`.
+
 #### Alternatives Considered
 
 - **Drop AskUserQuestion in `worker-lean` and have `/dispatch` name a
