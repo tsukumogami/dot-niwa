@@ -315,7 +315,9 @@ profile, so no niwa code changes and no niwa release is needed. The existing
   ```
 
   Its comment says what the trim drops, that it keeps Skill and EnterWorktree
-  because workers call them, and how it differs from the `coordinator` trim.
+  because workers call them, how it differs from the `coordinator` trim, and
+  that changing its drops later refuses the resume of workers launched on it,
+  so a later change goes into a new profile the same way this one does.
 - **`.niwa/workspace.toml`, `[session.dispatch_profiles.worker]`.** The table
   is unchanged. Its comment is rewritten to say it stays declared because
   recorded launches name it, as the `coordinator-window` comment does.
@@ -407,7 +409,39 @@ Deliverables:
 
 ## Security Considerations
 
-Not written yet: a later /design phase replaces this line.
+This change is configuration only. It adds no code, dependency or network
+call, so the review comes down to what the trim does and doesn't guarantee.
+
+The drop list renders as `permissions.deny`, which removes tools from the
+model's list to save context. It isn't a permission boundary. A worker that
+keeps Bash can run `niwa dispatch` with another profile or none and start a
+child holding every denied tool, and anyone can still name the untrimmed
+`worker` profile. This design claims a context saving and nothing more. The
+trim doesn't touch the workspace's PreToolUse hooks, which attach to Bash, or
+niwa's authority grants and the settings that carry them, and it adds no
+allow rule. As a side effect a default worker no longer holds Artifact, the
+browser server or the account's connectors, which narrows what an injected
+instruction could reach directly. That's incidental and shouldn't be relied
+on.
+
+Dispatches that name no profile take the trimmed profile, so a coordinator
+dispatched without a flag would lose AskUserQuestion. Coordinator dispatches
+keep naming their own profile, as they do today. The `worker` profile stays
+declared and unchanged, so niwa's resume check fails closed instead of
+relaunching a worker under settings the config no longer describes. Once
+records name `worker-lean`, changing its drops refuses their resume too,
+which its comment says.
+
+The trim relies on Claude Code honoring deny names, the bundled-skills switch
+and the connectors switch. If a release stops honoring one, workers regain
+those tools, which is today's state. niwa's live checks for its profiles
+catch that drift. Plugin skills stay listed and their trust is unchanged.
+
+The gating launch uses a temporary profile on the host that runs it, removed
+afterwards. Its transcript may name tools, connectors, plugins and local
+paths. The public PR body carries only the first-call token figure and the
+Claude Code and niwa versions, and the same holds for the figure recorded
+after the first real dispatch.
 
 ## Consequences
 
