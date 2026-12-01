@@ -3,7 +3,7 @@ schema: design/v1
 status: Draft
 problem: |
   A session dispatched on this workspace's default `worker` profile carries
-  about 56K tokens of fixed launch context on its first call, before it reads
+  about 59K tokens of fixed launch context on its first call, before it reads
   its brief, out of a 280,000-token compaction window. Most of that is
   listings the worker never uses: tool schemas and their prompt paragraphs,
   bundled skills, account connectors and unused MCP tools. The `worker`
@@ -26,12 +26,19 @@ instance. This workspace makes `worker` its default dispatch profile
 so every dispatch that names no `--profile` takes it. Today that profile sets
 one key, `auto_compact_window = 280000`.
 
-A throwaway worker launched on this profile, with a 1.4 KB brief and no skill
-or subagent use, read 56,464 context tokens on its first API call, before any
-tool ran. That is about a fifth of the window spent before the worker does
-anything. Workers that then read a brief and a plan reached 85K to 90K at
-read-in, which leaves roughly 130K of working room before the handover point
-near 220K. Each handover pays the fixed launch cost again in the successor.
+A throwaway worker launched on this profile, with a one-page brief and no
+skill or subagent use, read 58,886 context tokens on its first API call,
+before any tool ran. That is about a fifth of the window spent before the
+worker does anything. Workers that then read a brief and a plan reached 85K
+to 90K at read-in, which leaves roughly 130K of working room before the
+handover point near 220K. Each handover pays the fixed launch cost again in
+the successor.
+
+A first-call figure is read the same way throughout this design: input plus
+cache-write plus cache-read tokens from the first assistant turn's usage
+block. Every measured figure here comes from probe launches run on the same
+day, on the same host and account, with the same brief and model, so they
+compare with each other.
 
 The harness doesn't break the first-call figure down by source. An inventory
 of what the session saw at launch, with token counts estimated at bytes/4,
@@ -130,25 +137,45 @@ drop_bundled_skills = true
 drop_account_connectors = true
 ```
 
-Decision 2 settles which profile table carries these keys. niwa measured its coordinator trim, which uses all three keys and also denies
-Skill and EnterWorktree, at about 51.5K to 21.2K turn-0 tokens, about 10K of
-that from Skill alone. The worker keeps Skill and EnterWorktree, so it can
-take the rest of that trim. Estimated saving: 15K to 20K tokens off a first
-call of 56,464, landing near 36K to 41K. This is an estimate based on niwa's
-coordinator measurement minus the Skill share, and on the launch inventory:
-bundled skills about 3K (a guess, not measurable from config), account
-connectors about 2K to 3K, the browser server's tools about 500. One item has
-a measured figure of its own: shirabe's `DESIGN-coordinate-entry-budget.md`
-measured ScheduleWakeup at 1,734 turn-0 tokens. A launch on
-the new profile replaces it with a measured figure (Implementation Approach).
+Decision 2 settles which profile table carries these keys.
+
+Three probe launches measured the keys' effect on a worker, each with the
+same one-page brief and model and no skill or subagent use:
+
+| Probe profile | First call | After one ListAgents |
+|---------------|------------|----------------------|
+| `worker` as it stands (window only) | 58,886 | 60,971 |
+| Window plus both booleans, no `drop_tools` | 60,973 | 63,088 |
+| Window, both booleans and a near-final `drop_tools` | 37,549 | 39,548 |
+
+The near-final probe saved 21,337 tokens at the first call, 36% of the
+`worker` figure. The booleans alone showed no measurable saving: their probe
+read about 2K above `worker`, inside run-to-run variation, because the
+connectors' tools are deferred names that cost little. That probe did confirm
+the connectors were gone from the tool list. Nearly all of the saving comes
+from `drop_tools`, which removes whole prompt paragraphs.
+
+The near-final probe's drop list differed from the chosen one in two names:
+it denied a user-level plugin MCP server (about 100 tokens, estimated) and
+left ScheduleWakeup in place. Shirabe's `DESIGN-coordinate-entry-budget.md`
+measured ScheduleWakeup at 1,734 turn-0 tokens. So the chosen list should
+read about 1.6K below the probe, near 35.9K at the first call and about 23K
+below `worker`. That adjustment is an estimate; the gating launch measures
+the final list (Implementation Approach).
+
+The booleans stay in the profile for what they remove, not for tokens: a
+worker has no use for the account's mail, calendar, drive or document
+connectors, or for the skills bundled with Claude Code.
 
 #### Alternatives Considered
 
-- **The two booleans only, no `drop_tools`.** Smaller and lower risk, but it
-  leaves the largest prompt paragraphs in place, Artifact's and Workflow's
-  among them, which is most of the non-Skill part of niwa's measured saving.
+- **The two booleans only, no `drop_tools`.** Measured at no saving (60,973
+  against 58,886, inside run-to-run variation). The tokens are in the prompt
+  paragraphs only `drop_tools` removes.
 - **The `coordinator` trim as it stands, with Skill and EnterWorktree
-  denied.** Saves about 10K more (niwa's measurement), but breaks workers:
+  denied.** niwa measured its coordinator trim at about 51.5K to 21.2K
+  turn-0 tokens, about 10K of that from denying Skill. It would save that
+  10K more, but breaks workers:
   they invoke skills mid-run, shirabe skills hand off hop to hop through
   Skill, and only a leading slash command in the dispatch prompt survives a
   denied Skill.
@@ -229,8 +256,8 @@ the part it could remove without breaking a worker is small:
 | Agent-type deny list | about 1K | Ten unused types; niwa refuses scoped deny rules by design |
 | Per-profile MCP server selection | none | The workspace's one server is needed |
 
-That's 1K to 2K of dependable saving against 15K to 20K (estimated) from
-config alone. Reopen this if a measured launch on the trimmed profile still
+That's 1K to 2K of dependable saving against about 21K measured from config
+alone. Reopen this if a measured launch on the trimmed profile still
 shows plugin listings above about 10K of a first call under 40K, or if a
 plugin whose skills workers never call grows past a few thousand tokens.
 
@@ -254,18 +281,19 @@ measured saving to clear a threshold.
 
 #### Chosen: Capability checks pass the gate; the figure is recorded, not thresholded
 
-The launch passes when a worker on the trimmed profile can still load a skill
-mid-run and has EnterWorktree, Agent, SendMessage and ListAgents, and when the
-dropped items are actually gone while plugin skills stay listed. The
-first-call figure it measures replaces this design's estimates. The trim only
-removes things workers never call, so a smaller saving than estimated is
-still a saving and no reason to hold the change.
+The launch passes when every check listed under Phase 1 of the
+Implementation Approach holds: the tools a worker needs are present and work,
+and the dropped items are gone while plugin skills stay listed. The
+first-call figure it measures replaces the 35.9K estimate for the final drop
+list. The trim only removes things workers never call, so a smaller saving
+than estimated is still a saving and no reason to hold the change.
 
 #### Alternatives Considered
 
-- **Require the measured saving to reach 15K.** Holds back a change that
-  costs workers nothing over a number that is itself an estimate, and gives
-  no reason to drop any one key.
+- **Require the final list to reach a set saving, such as 20K.** The
+  near-final probe already measured about 21K, and the final list differs by
+  two names. A threshold would hold back a change that costs workers nothing
+  over run-to-run variation, and gives no reason to drop any one key.
 
 ## Decision Outcome
 
@@ -277,15 +305,17 @@ change makes `worker-lean` the default dispatch profile, so every unprofiled
 dispatch gets the trim, and leaves `worker` declared and unchanged, so
 workers already launched on it still resume and take retasks. It merges only
 after a launch from a temporary profile with the same keys measures the
-first call and shows the tools workers need still work. No niwa change is needed. The
-costs the existing keys can't reach are mostly things workers use, and the
-part a new key could safely remove is about 1K to 2K (estimated), so those
-keys wait for a measured launch that shows they'd matter.
+first call and shows the tools workers need still work. No niwa change is
+needed. The costs the existing keys can't reach are mostly things workers
+use, and the part a new key could safely remove is about 1K to 2K
+(estimated), so those keys wait for a measured launch that shows they'd
+matter.
 
-Estimated result: a first call of about 36K to 41K tokens, down from 56,464,
-which returns 15K to 20K of the 280,000 window to every worker and to every
-successor after a handover. The figure is an estimate until the gating
-launch measures it.
+Result: a probe with a near-final drop list measured 37,549 tokens at the
+first call against 58,886 for `worker`, a saving of 21,337 (36%). The chosen
+list should land about 1.6K lower, near 35.9K (an estimate from shirabe's
+measured ScheduleWakeup cost), returning about 23K of the 280,000 window to
+every worker and to every successor after a handover.
 
 ## Solution Architecture
 
@@ -336,7 +366,8 @@ profile, so no niwa code changes and no niwa release is needed. The existing
 ### Key Interfaces
 
 - **The worker's launch settings document.** After the change, an
-  unprofiled dispatch's `--settings` document carries `permissions.deny` with the seven names above,
+  unprofiled dispatch's `--settings` document carries `permissions.deny`
+  with the seven names above,
   `disableBundledSkills: true`, and `ENABLE_CLAUDEAI_MCP_SERVERS=false` beside
   `CLAUDE_CODE_AUTO_COMPACT_WINDOW=280000` in `env`. Everything else in it
   (`enabledMcpjsonServers`, remote control, message acceptance, hooks) is
@@ -363,24 +394,32 @@ already records for a launch.
 
 ### Phase 1: Gating launch
 
-Before any repo change merges, declare a temporary profile with exactly the
-keys above in the root workspace config of the host that runs the check, and
-dispatch one throwaway worker on it with a short brief. The brief has the
-worker read its own first-call context the same way the 56,464 baseline was
-read (input plus cache-read plus cache-write tokens from the first assistant
-turn's usage block), then load a skill mid-run through the Skill tool, check
-that EnterWorktree, Agent, SendMessage and ListAgents are in its tool list,
-check that the denied tools, the bundled skills and the account connectors
-are absent while the plugin skills are listed, and send a report. Remove the
-temporary profile afterwards.
+The probes in Decision 1 measured the near-final list but didn't exercise a
+worker's tools. Before any repo change merges, declare a temporary profile
+with exactly the `worker-lean` keys in the root workspace config of the host
+that runs the check, and dispatch one throwaway worker on it with a short
+brief. The brief has the worker:
 
-The launch passes when every check holds. Its first-call figure replaces the
-estimates in this design. If a check fails, the failing key or name comes off
-the worker trim and the launch runs again.
+1. read its own first-call context the same way as the probes;
+2. load a skill mid-run through the Skill tool;
+3. confirm EnterWorktree, Agent, SendMessage and ListAgents are in its tool
+   list;
+4. confirm the seven dropped names, the bundled skills and the account
+   connectors are absent while the plugin skills are listed;
+5. send a blocking question to whoever launched it by SendMessage, standing
+   in for the AskUserQuestion it no longer has.
+
+Separately, a worker already recorded on `worker` is resumed and retasked
+once while the temporary profile exists, to confirm `worker` launches are
+untouched. Remove the temporary profile afterwards.
+
+The launch passes when all six checks hold. Its first-call figure replaces
+the 35.9K estimate. If a check fails, the failing key or name comes off the
+trim and the launch runs again.
 
 Deliverables:
-- A measured first-call figure for the trimmed worker profile.
-- A pass on the five capability checks.
+- A measured first-call figure for the final `worker-lean` keys.
+- A pass on all six checks.
 
 ### Phase 2: Profile change
 
@@ -400,9 +439,10 @@ Deliverables:
 
 After merge and the next `niwa apply`, the first worker dispatched with no
 `--profile` reads its first-call context the same way. If the figure is
-within a few hundred tokens of the gating launch, the change is done. If not,
-the difference is what the gating launch's environment didn't load, and it's
-recorded beside this design's figures.
+within run-to-run variation (about 2K, per the probes) of the gating launch,
+the change is done. If not, the difference is what the gating launch's
+environment didn't load. Whoever ran the gating launch adds the figure and
+the difference to the Decision 1 table in this design.
 
 Deliverables:
 - A first-call figure from a real worker on the new profile.
@@ -434,8 +474,11 @@ which its comment says.
 
 The trim relies on Claude Code honoring deny names, the bundled-skills switch
 and the connectors switch. If a release stops honoring one, workers regain
-those tools, which is today's state. niwa's live checks for its profiles
-catch that drift. Plugin skills stay listed and their trust is unchanged.
+those tools, which is today's state. A tool renamed upstream leaves its deny
+rule matching nothing, silently, with the same result. The gating launch and
+the first real dispatch check the dropped names once; nothing re-checks them
+on later Claude Code upgrades, and the failure mode is lost context, not lost
+safety. Plugin skills stay listed and their trust is unchanged.
 
 The gating launch uses a temporary profile on the host that runs it, removed
 afterwards. Its transcript may name tools, connectors, plugins and local
@@ -447,11 +490,14 @@ after the first real dispatch.
 
 ### Positive
 
-- Every worker dispatched with no `--profile` starts with an estimated 15K to
-  20K tokens more working room in the 280,000 window, and so does every
-  successor after a handover, which pays the launch cost again.
-- The change needs no niwa code or release. It's two files in this repo and
-  can be reverted the same way.
+- Every worker dispatched with no `--profile` starts with about 21K tokens
+  more working room in the 280,000 window (measured on the near-final list,
+  about 23K estimated for the final one), and so does every successor after a
+  handover, which pays the launch cost again.
+- The change needs no niwa code or release. It's two files in this repo. It
+  can be backed out by pointing `default_dispatch_profile` back at `worker`
+  and leaving the `worker-lean` table declared, so workers launched on it
+  still resume.
 - Workers already running on `worker` aren't disturbed: their recorded
   profile is unchanged, so they resume and take retasks as before.
 - A worker on the new default no longer sees AskUserQuestion, so it can't
@@ -461,9 +507,11 @@ after the first real dispatch.
 
 ### Negative
 
-- The saving is an estimate until the gating launch measures it. niwa's
-  coordinator measurement ran on a different Claude Code version and a scratch
-  workspace, so the worker's figure may land outside 15K to 20K.
+- The final list's figure is an estimate (about 35.9K) until the gating
+  launch measures it; the measured 37,549 is for a list two names different.
+- A worker loses its structured way to ask a question. It has to send a
+  blocking question to whoever launched it as a message, which the gating
+  launch checks.
 - A worker can't call any dropped tool. A future unit that needs one, such as
   publishing an artifact, has to dispatch with another profile or without the
   default.
@@ -486,9 +534,10 @@ after the first real dispatch.
 - The comment on `worker` says why it stays declared, as the
   `coordinator-window` comment already does, so a later cleanup doesn't
   remove it while records still name it.
-- niwa's dispatch-profiles guide carries live checks with the Claude Code
-  version they last passed on, which flags a behaviour change in the switches
-  this profile relies on.
+- niwa's dispatch-profiles guide carries live checks of the three switches
+  with the Claude Code version they last passed on. They cover the switches,
+  not this profile's seven names; a drift in those costs context, not
+  safety, and the next measured launch shows it.
 - Decision 3 names the condition under which a new niwa key for the plugin
   listing is worth reopening, with the candidate keys and their estimated
   savings already weighed.
