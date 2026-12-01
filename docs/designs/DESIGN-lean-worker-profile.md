@@ -1,6 +1,6 @@
 ---
 schema: design/v1
-status: Draft
+status: Proposed
 problem: |
   A session dispatched on this workspace's default `worker` profile carries
   about 59K tokens of fixed launch context on its first call, before it reads
@@ -10,13 +10,31 @@ problem: |
   profile sets only the compaction window, so none of the trim niwa already
   offers reaches it, and every worker pays the full cost again at each
   handover.
+decision: |
+  Add a `worker-lean` dispatch profile to `.niwa/workspace.toml` with the
+  compaction window, both trim booleans and a `drop_tools` list of six
+  built-in tools no worker calls (Artifact, Workflow, SendFeedback,
+  ReportFindings, AskUserQuestion, ScheduleWakeup) plus the browser MCP
+  server, keeping Skill and EnterWorktree. Make it the default dispatch
+  profile in the same change and leave `worker` declared and unchanged so
+  existing launches still resume. A gating launch on a temporary profile
+  checks the kept tools before merge. No new niwa key.
+rationale: |
+  A probe with a near-final drop list measured 37,549 first-call tokens
+  against 58,886 for `worker`, saving about 21K (36%); the final list should
+  land near 35.9K (estimated). Nearly all the saving comes from `drop_tools`;
+  the booleans alone measured no saving but remove connectors and bundled
+  skills workers don't use. A new profile rather than an edit to `worker`
+  keeps recorded launches resumable. New niwa keys could safely remove only
+  about 1K to 2K more, so they wait for a measured need.
+decision_provenance: inline-resolved
 ---
 
 # DESIGN: Lean worker profile
 
 ## Status
 
-Draft
+Proposed
 
 ## Context and Problem Statement
 
@@ -273,8 +291,8 @@ plugin whose skills workers never call grows past a few thousand tokens.
 
 ### Decision 4: What the gating launch has to show
 
-Resolved inline, from the implicit-decision review of the Implementation
-Approach.
+Resolved inline. It came from the implicit-decision review of the
+Implementation Approach.
 
 The gating launch could pass on capability checks alone, or also require the
 measured saving to clear a threshold.
