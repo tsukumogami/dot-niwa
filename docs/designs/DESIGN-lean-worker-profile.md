@@ -227,6 +227,29 @@ plugin whose skills workers never call grows past a few thousand tokens.
 - **An agent-type deny list now.** About 1K (estimated), and it would need
   niwa to accept scoped deny rules, which its grammar refuses on purpose.
 
+### Decision 4: What the gating launch has to show
+
+Resolved inline, from the implicit-decision review of the Implementation
+Approach.
+
+The gating launch could pass on capability checks alone, or also require the
+measured saving to clear a threshold.
+
+#### Chosen: Capability checks pass the gate; the figure is recorded, not thresholded
+
+The launch passes when a worker on the trimmed profile can still load a skill
+mid-run and has EnterWorktree, Agent, SendMessage and ListAgents, and when the
+dropped items are actually gone while plugin skills stay listed. The
+first-call figure it measures replaces this design's estimates. The trim only
+removes things workers never call, so a smaller saving than estimated is
+still a saving and no reason to hold the change.
+
+#### Alternatives Considered
+
+- **Require the measured saving to reach 15K.** Holds back a change that
+  costs workers nothing over a number that is itself an estimate, and gives
+  no reason to drop any one key.
+
 ## Decision Outcome
 
 The `worker` profile in `.niwa/workspace.toml` takes the same three trim keys
@@ -247,11 +270,110 @@ launch measures it.
 
 ## Solution Architecture
 
-Not written yet: a later /design phase replaces this line.
+### Overview
+
+The change is config only. The `[session.dispatch_profiles.worker]` table in
+`.niwa/workspace.toml` gains the three trim keys. niwa already renders them
+into the launch `--settings` document of every dispatch that takes the
+profile, so no niwa code changes and no niwa release is needed. The existing
+`niwa` floor for profiles (0.45.0) already covers all four keys.
+
+### Components
+
+- **`.niwa/workspace.toml`, `[session.dispatch_profiles.worker]`.** The table
+  becomes:
+
+  ```toml
+  [session.dispatch_profiles.worker]
+  auto_compact_window = 280000
+  drop_tools = ["Artifact", "Workflow", "SendFeedback", "ReportFindings",
+                "AskUserQuestion", "ScheduleWakeup", "mcp__claude-in-chrome"]
+  drop_bundled_skills = true
+  drop_account_connectors = true
+  ```
+
+  The comment above it is rewritten to say what the trim drops, that it keeps
+  Skill and EnterWorktree because workers call them, and how it differs from
+  the `coordinator` trim.
+- **`tests/session-config.test.sh`.** The `want` literal (line 108) pins the
+  whole `[session]` shape as sorted-key JSON. Its `worker` entry becomes
+  `{"auto_compact_window": 280000, "drop_account_connectors": true,
+  "drop_bundled_skills": true, "drop_tools": [...]}`, with the list in the
+  order the TOML declares it. The test stays an exact match.
+- **niwa, unchanged.** `drop_tools` becomes `permissions.deny`,
+  `drop_bundled_skills` becomes `disableBundledSkills`, and
+  `drop_account_connectors` becomes `ENABLE_CLAUDEAI_MCP_SERVERS=false` in the
+  settings document's `env` and the worker's environment.
+
+### Key Interfaces
+
+- **The worker's launch settings document.** After the change, a worker's
+  `--settings` document carries `permissions.deny` with the seven names above,
+  `disableBundledSkills: true`, and `ENABLE_CLAUDEAI_MCP_SERVERS=false` beside
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW=280000` in `env`. Everything else in it
+  (`enabledMcpjsonServers`, remote control, message acceptance, hooks) is
+  unchanged.
+- **niwa's load and dispatch checks.** Every name on the list matches niwa's
+  tool-name grammar, none is ToolSearch or CronCreate, and the profile both
+  sets and drops, so niwa loads it and dispatches with it.
+- **Resume and retask.** niwa keeps a launch's recorded window on resume and
+  retask, and checks the recorded profile against the current config. A
+  worker launched before the change and resumed after it takes the profile as
+  the config now declares it; the trim removes nothing a worker calls.
+
+### Data Flow
+
+`niwa dispatch` with no `--profile` resolves `worker` from
+`default_dispatch_profile`, builds the settings document with the profile's
+entries, and launches Claude Code with it. Claude Code removes the denied
+tools and their prompt paragraphs, skips its bundled skills and the account's
+connectors, and starts the session. No state is stored beyond what niwa
+already records for a launch.
 
 ## Implementation Approach
 
-Not written yet: a later /design phase replaces this line.
+### Phase 1: Gating launch
+
+Before any repo change merges, declare a temporary profile with exactly the
+keys above in the root workspace config of the host that runs the check, and
+dispatch one throwaway worker on it with a short brief. The brief has the
+worker read its own first-call context the same way the 56,464 baseline was
+read (input plus cache-read plus cache-write tokens from the first assistant
+turn's usage block), then load a skill mid-run through the Skill tool, check
+that EnterWorktree, Agent, SendMessage and ListAgents are in its tool list,
+check that the denied tools, the bundled skills and the account connectors
+are absent while the plugin skills are listed, and send a report. Remove the
+temporary profile afterwards.
+
+The launch passes when every check holds. Its first-call figure replaces the
+estimates in this design. If a check fails, the failing key or name comes off
+the worker trim and the launch runs again.
+
+Deliverables:
+- A measured first-call figure for the trimmed worker profile.
+- A pass on the five capability checks.
+
+### Phase 2: Profile change
+
+Edit the `worker` table and its comment in `.niwa/workspace.toml`, and update
+the `want` literal in `tests/session-config.test.sh`. Run
+`bash tests/session-config.test.sh` locally and in CI. The PR body carries the
+gating launch's figure.
+
+Deliverables:
+- `.niwa/workspace.toml`
+- `tests/session-config.test.sh`
+
+### Phase 3: First real dispatch
+
+After merge and the next `niwa apply`, the first worker dispatched with no
+`--profile` reads its first-call context the same way. If the figure is
+within a few hundred tokens of the gating launch, the change is done. If not,
+the difference is what the gating launch's environment didn't load, and it's
+recorded beside this design's figures.
+
+Deliverables:
+- A first-call figure from a real worker on the new profile.
 
 ## Security Considerations
 
@@ -259,4 +381,39 @@ Not written yet: a later /design phase replaces this line.
 
 ## Consequences
 
-Not written yet: a later /design phase replaces this line.
+### Positive
+
+- Every worker dispatched with no `--profile` starts with an estimated 15K to
+  20K tokens more working room in the 280,000 window, and so does every
+  successor after a handover, which pays the launch cost again.
+- The change needs no niwa code or release. It's two files in this repo and
+  can be reverted the same way.
+- Dropping AskUserQuestion turns "a dispatched worker routes questions to its
+  launcher" from a brief rule into a property of the launch.
+
+### Negative
+
+- The saving is an estimate until the gating launch measures it. niwa's
+  coordinator measurement ran on a different Claude Code version and a scratch
+  workspace, so the worker's figure may land outside 15K to 20K.
+- A worker can't call any dropped tool. A future unit that needs one, such as
+  publishing an artifact, has to dispatch with another profile or without the
+  default.
+- `disableBundledSkills` and the account-connector switch are Claude Code
+  behaviours niwa documents but doesn't control. A Claude Code release could
+  change what they remove.
+- The largest itemized cost, the plugin skill listing, stays. So do the
+  agent-type list and the CLAUDE.md files.
+
+### Mitigations
+
+- The gating launch measures the saving and checks the kept capabilities
+  before the change merges, and Phase 3 measures it again on a real worker.
+- A unit that needs a dropped tool can name another declared profile with
+  `--profile`; the trim is a convenience, not a permission boundary.
+- niwa's dispatch-profiles guide carries live checks with the Claude Code
+  version they last passed on, which flags a behaviour change in the switches
+  this profile relies on.
+- Decision 3 names the condition under which a new niwa key for the plugin
+  listing is worth reopening, with the candidate keys and their estimated
+  savings already weighed.
