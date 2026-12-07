@@ -1368,6 +1368,20 @@ grant deny  bound-all unset 'gh p? close 12' 'by a glob'
 grant deny  bound-all unset '$GH pr close 12' 'not literal'
 grant allow not-dispatched unlisted 'gh p? close 12'
 grant allow not-dispatched unlisted '$GH pr close 12'
+# A merge script named by a glob, run, sourced or handed to bash, or found
+# and run by find.
+grant deny  bound-all unset './scripts/land-merg?.sh --session s' 'shirabe merge script'
+grant deny  bound-all unset '"${CLAUDE_PLUGIN_ROOT}"/skills/coordinate/scripts/land-merg*.sh --session s' 'shirabe merge script'
+grant deny  bound-all unset 'bash /x/scripts/merge-exe?.sh o/r 12 abc' 'shirabe merge script'
+grant deny  bound-all unset 'source /x/scripts/coord-mer*.sh' 'shirabe merge script'
+grant deny  bound-all unset 'bash /x/scripts/*.sh' 'shirabe merge script'
+grant deny  bound-all unset 'find /x -name merge-exec.sh -exec {} o/r 12 abc \;' 'shirabe merge script'
+grant deny  bound-none unset './scripts/land-merg?.sh --session s' 'shirabe merge script'
+grant allow not-dispatched unlisted './scripts/land-merg?.sh --session s'
+grant allow not-dispatched unlisted 'find /x -name merge-exec.sh -exec {} o/r 12 abc \;'
+grant allow bound-none unset 'ls /x/scripts/*.sh'
+grant allow bound-none unset 'bash /x/scripts/test-*.sh'
+grant allow bound-none unset 'find /x -name merge-exec.sh -exec cat {} \;'
 # A GraphQL call whose query can't be read (a file, standard input, --input
 # or an expansion) could merge or close, so it needs both grants.
 grant deny  bound-none unset 'gh api graphql -F query=@close.graphql' 'needs merge-pr'
@@ -1499,8 +1513,8 @@ grant ask   no-niwa listed '$GH pr merge 12'
 #   bound, the grant allowing all of NEEDS: BASE.
 #   bound, the grant allowing some: no more permissive than BASE, deny for a
 #   merge or a release it doesn't allow, and at least ask for a close it
-#   doesn't allow (a missing close-issue is denied, but a person decider
-#   asks; the rows above pin each exact verdict).
+#   doesn't allow (the rows above pin each exact verdict, which is deny,
+#   whoever the decider).
 compare_cmds=(
     '-|-|curl https://example.com'
     '-|-|wget https://example.com'

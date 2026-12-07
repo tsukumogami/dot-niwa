@@ -257,6 +257,8 @@
 # "as unlisted" alone for it. A dispatched session gets one more verdict
 # from the scanner, bonly: what no grant lifts for it (such a rule matched
 # through a glob or a run-time word, or a merge or close in shell text).
+# The b in bonly, rbound, bgated, bmentions and bshelltext stands for bound:
+# a session niwa dispatched, whose record the gate reads.
 #
 # A release workflow dispatch gets these verdicts too, so before it a session
 # niwa didn't dispatch is asked, as it is before gh release create.
@@ -1133,6 +1135,33 @@ function mergescript(w) {
     return w ~ /^(merge-exec|land-merge|coord-merge)\.sh$/
 }
 
+# Whether the last path component of word k of segment s is a glob pattern
+# that could name one of shirabe merge scripts (land-merg?.sh, *.sh). Keep
+# the names in step with mergescript().
+function mergeglob(s, k,   x, mk, re) {
+    if (strict || noglob) return 0
+    x = segw[s, k]; mk = segm[s, k]
+    if (match(x, /.*\//)) { x = substr(x, RLENGTH + 1); mk = substr(mk, RLENGTH + 1) }
+    if (!index(mk, "a")) return 0
+    re = gre(x, mk)
+    if (!gglob) return 0
+    return "merge-exec.sh" ~ re || "land-merge.sh" ~ re || "coord-merge.sh" ~ re
+}
+
+# Whether find or fd at word k of segment s, up to word m, names one of
+# shirabe merge scripts, literally or by a glob, and runs what it finds as
+# the command through a placeholder: the script it would run is a word
+# given at run time.
+function findmerge(s, k, m,   j, named, run) {
+    named = 0; run = 0
+    for (j = k + 1; j <= m; j++) {
+        if (mergescript(basename(segw[s, j])) || mergeglob(s, j)) named = 1
+        if (segw[s, j] ~ /^(-exec|-execdir|-ok|-okdir|-x|--exec|-X|--exec-batch)$/ && j < m &&
+            (segw[s, j + 1] ~ /[{]/ || segx[s, j + 1])) run = 1
+    }
+    return named && run
+}
+
 # The last path component of word w, or "" when it holds an expansion.
 function basename(w) {
     sub(/.*\//, "", w)
@@ -1212,6 +1241,9 @@ function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, 
     if ((h == "source" || h == ".") && a <= m && mergescript(basename(segw[s, a]))) {
         rd = "deny"; rr = "shirabe merge script " basename(segw[s, a]); ra = "merge-pr"; rbound = 1; return 1
     }
+    if ((h == "source" || h == ".") && a <= m && mergeglob(s, a)) {
+        rd = "deny"; rr = "shirabe merge script"; ra = "merge-pr"; rbound = 1; guessed = 1; return 1
+    }
     if (h == "gh") {
         # Each subcommand word is compared through kw(): a glob that could
         # be the word, or a word given at run time, counts (and sets
@@ -1249,6 +1281,8 @@ function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, 
             # A GraphQL call whose query cannot be read (from a file or
             # standard input with @, from --input, or an expansion) could be
             # a merge or a close, so it needs both grants.
+            # bmentions() restates these close forms for shell text that
+            # is not rescanned: a form added here must be added there too.
             clos = ""; issue = 0; stclosed = 0; upd = 0; cl = 0; inp = 0; gql = 0; ghid = 0
             for (k = g1 + 1; k <= m; k++) {
                 x = segw[s, k]; lx = tolower(x)
@@ -1420,6 +1454,10 @@ function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, 
             }
             if (k <= m && !cl && !segx[s, k] && mergescript(basename(segw[s, k]))) {
                 rd = "deny"; rr = "shirabe merge script " basename(segw[s, k]); ra = "merge-pr"; rbound = 1
+                return 1
+            }
+            if (k <= m && !cl && !segx[s, k] && mergeglob(s, k)) {
+                rd = "deny"; rr = "shirabe merge script"; ra = "merge-pr"; rbound = 1; guessed = 1
                 return 1
             }
             if (k <= m && cl && !strict && innerdir != "" && (h == "bash" || h == "sh") &&
@@ -1738,6 +1776,11 @@ function evalcmd(s, k, m,   x, h, g, j, e, t, ns, n, rs, ng, ph, c, v, sp) {
             bgated("deny", "shirabe merge script " basename(x), "merge-pr")
             return
         }
+        # The same with a glob in the last component: it takes no grant.
+        if (!segx[s, k] && mergeglob(s, k)) {
+            bgated("deny", "shirabe merge script, by a glob or a word given at run time", "merge-pr", 1)
+            return
+        }
         # The command name is an expansion: ask if a gated command would fit.
         # No grant and no exemption reaches a command the scanner cannot read.
         split("gh niwa git", g, " ")
@@ -1762,6 +1805,10 @@ function evalcmd(s, k, m,   x, h, g, j, e, t, ns, n, rs, ng, ph, c, v, sp) {
         # The -exec, -execdir, -ok and -okdir actions of find run the words up to ; or +,
         # with {} filled in. The -x and -X of fd run the rest, up to ;, with its
         # placeholders filled in, or the path appended when there is none.
+        # One that names a shirabe merge script and runs what it finds is
+        # read as running the script, with no grant.
+        if (findmerge(s, k, m))
+            bgated("deny", "shirabe merge script, by a glob or a word given at run time", "merge-pr", 1)
         for (j = k + 1; j <= m; j++) {
             if (h == "find" && segw[s, j] !~ /^-(exec|execdir|ok|okdir)$/) continue
             if (h != "find" && segw[s, j] !~ /^(-x|--exec|-X|--exec-batch)$/) continue
@@ -1795,7 +1842,7 @@ function evalcmd(s, k, m,   x, h, g, j, e, t, ns, n, rs, ng, ph, c, v, sp) {
 # several are at most asked. A wrapper it could be asks when the words after
 # it mention a gated command.
 function globhead(s, k, m, re,   c, nc, j, t, nm, d, r) {
-    nc = split("curl wget nc ncat netcat gh niwa git unset bash sh zsh dash ksh mksh fish csh tcsh pwsh eval python python3 pypy3 perl ruby node nodejs bun deno osascript php lua luajit Rscript awk gawk mawk nawk", c, " ")
+    nc = split("curl wget nc ncat netcat gh niwa git unset bash sh zsh dash ksh mksh fish csh tcsh pwsh eval python python3 pypy3 perl ruby node nodejs bun deno osascript php lua luajit Rscript awk gawk mawk nawk merge-exec.sh land-merge.sh coord-merge.sh", c, " ")
     nm = 0; d = ""; r = ""
     for (j = 1; j <= nc; j++) {
         if (c[j] !~ re) continue
