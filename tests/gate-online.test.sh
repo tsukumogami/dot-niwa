@@ -322,9 +322,10 @@ row deny  'cd /tmp && niwa -C .. reap'
 # an argument, and runs no reap.
 row allow 'niwa destroy reap'
 row allow 'niwa --no-progress destroy reap'
-# Text handed to a shell asks, as it does for a plain niwa reap.
-row ask   "bash -c 'niwa -C .. reap'"
-row ask   "sh -c 'niwa --no-progress -C x reap'"
+# Text handed to bash -c or sh -c is read as a command line of its own, so a
+# reap in it is denied as a plain one is (dot-niwa#68).
+row deny  "bash -c 'niwa -C .. reap'"
+row deny  "sh -c 'niwa --no-progress -C x reap'"
 row ask   "echo 'niwa -C .. reap' | bash"
 # A command name that isn't literal keeps today's reading: a flag ahead of
 # reap isn't read through it.
@@ -1206,6 +1207,9 @@ now() {
 
 graphql_merge="gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }'"
 graphql_auto="gh api graphql -f query='mutation { enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}) { clientMutationId } }'"
+graphql_close_issue="gh api graphql -f query='mutation { closeIssue(input:{issueId:\"x\"}) { clientMutationId } }'"
+graphql_close_pr="gh api graphql -f query='mutation { closePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }'"
+graphql_update_closed="gh api graphql -f query='mutation { updateIssue(input:{id:\"x\", state:CLOSED}) { clientMutationId } }'"
 
 # --- A coordinator holding merge-pr and close-issue, no instance named -----
 grant allow bound-merge-close unset 'gh pr merge 12'
@@ -1245,11 +1249,11 @@ grant deny  bound-dispatcher listed 'gh pr merge 12' 'level supervised' 'settled
 # Lacking cut-release at the same level is denied too.
 grant deny  bound-dispatcher-merge unset 'gh release create v1' 'holds merge-pr' 'needs cut-release'
 grant deny  bound-person unset 'gh pr merge 12' 'level strict' 'merge-pr settled by person'
-grant ask   bound-person unset 'gh issue close 34' 'level strict' 'close-issue settled by person'
+grant deny  bound-person unset 'gh issue close 34' 'level strict' 'close-issue settled by person'
 grant deny  bound-person unset 'gh release create v1' 'level strict' 'cut-release settled by person'
 grant deny  bound-person listed 'gh pr merge 12' 'level strict' 'settled by person'
 grant deny  bound-exclusion unset 'gh pr merge 12' 'author exclusion' 'merge-pr'
-grant ask   bound-exclusion unset 'gh issue close 34' 'author exclusion' 'close-issue'
+grant deny  bound-exclusion unset 'gh issue close 34' 'author exclusion' 'close-issue'
 grant deny  bound-exclusion unset 'gh release create v1' 'author exclusion' 'cut-release'
 grant deny  bound-exclusion listed 'gh pr merge 12' 'author exclusion' 'merge-pr'
 
@@ -1262,10 +1266,10 @@ grant deny  bound-all unset 'gh release create v1 && gh repo delete o/r --yes' '
 
 # --- A dispatched session whose record can't be used: never exempt -------
 grant deny  record-unusable listed 'gh pr merge 12'
-grant ask   record-unusable listed 'gh issue close 34'
+grant deny  record-unusable listed 'gh issue close 34' 'close-issue' "record can't be used"
 grant deny  record-unusable listed 'gh release create v1' 'cut-release' "record can't be used"
 grant deny  record-unusable unlisted 'gh pr merge 12'
-grant ask   record-unusable unlisted 'gh issue close 34'
+grant deny  record-unusable unlisted 'gh issue close 34' 'close-issue' "record can't be used"
 grant deny  record-unusable unlisted 'gh release create v1' 'cut-release' "record can't be used"
 grant deny  record-unusable listed 'gh release -R o/r create v1'
 grant deny  record-unusable listed 'gh release create v1 && gh issue close 34'
@@ -1284,6 +1288,105 @@ grant deny  not-dispatched unset 'gh pr -R o/r merge 12' 'gh pr merge'
 grant deny  not-dispatched unset 'gh api -X GET -X PUT repos/o/r/pulls/12/merge' 'merge endpoint'
 grant ask   not-dispatched unset 'gh release -R o/r create v1' 'gh release create'
 grant deny  not-dispatched unset 'gh api repos/o/r/pulls/12/merge' 'merge endpoint'
+
+# --- Every close form and merge script, for dispatched sessions -----------
+# A close or a merge reached another way than gh issue close or gh pr merge
+# is denied to a dispatched session without the matching grant (close-issue
+# for a close, merge-pr for a merge script), allowed with it, denied when
+# the record can't be used, and left as it was for a session niwa didn't
+# dispatch, which keeps allow.
+close_forms=(
+    'gh pr close 12'
+    'gh pr close 12 --delete-branch'
+    'gh pr -R o/r close 12'
+    'cd repo && gh pr close 12'
+    'gh api -X PATCH repos/o/r/issues/34 -f state=closed'
+    'gh api --method PATCH repos/o/r/pulls/12 -f state=closed'
+    'gh api -X PATCH repos/{owner}/{repo}/issues/34 -F state=closed -f state_reason=completed'
+    'gh api -X PATCH repos/o/r/issues/34 -fstate=closed'
+    'gh api -X PATCH repos/o/r/issues/34 --raw-field=state=closed'
+    'gh api -X PATCH repos/o/r/issues/34 -f state="closed"'
+    'gh api repos/o/r/issues/34 -f state=closed'
+    'gh api -X PATCH repos/o/r/issues/34 --input body.json'
+    "$graphql_close_issue"
+    "$graphql_close_pr"
+    "$graphql_update_closed"
+)
+merge_scripts=(
+    'bash merge-exec.sh o/r 12 abc'
+    'bash -x merge-exec.sh o/r 12 abc'
+    'sh /home/u/.claude/plugins/cache/shirabe/shirabe/9.9.9/skills/execute/scripts/merge-exec.sh o/r 12 abc'
+    '/home/u/.claude/plugins/cache/shirabe/shirabe/9.9.9/skills/execute/scripts/merge-exec.sh o/r 12 abc'
+    './merge-exec.sh o/r 12 abc'
+    'bash "$P/skills/execute/scripts/merge-exec.sh" o/r 12 abc'
+    'source merge-exec.sh'
+    '. ./merge-exec.sh'
+    '"${CLAUDE_PLUGIN_ROOT}/skills/coordinate/scripts/land-merge.sh" --session s'
+    'bash land-merge.sh --session s'
+    'bash coord-merge.sh --session s'
+)
+for c in "${close_forms[@]}"; do
+    grant deny  bound-none unset "$c" 'holds none' 'needs close-issue'
+    grant deny  bound-merge listed "$c" 'holds merge-pr' 'needs close-issue'
+    grant allow bound-merge-close unset "$c"
+    grant deny  bound-person unset "$c" 'close-issue settled by person'
+    grant deny  record-unusable unlisted "$c" "record can't be used"
+    grant allow not-dispatched unlisted "$c"
+    grant allow no-niwa unlisted "$c"
+done
+for c in "${merge_scripts[@]}"; do
+    grant deny  bound-none unset "$c" 'holds none' 'needs merge-pr'
+    grant allow bound-merge unset "$c"
+    grant allow bound-merge listed "$c"
+    grant deny  bound-dispatcher unset "$c" 'merge-pr settled by dispatcher'
+    grant deny  record-unusable listed "$c" 'shirabe merge script'
+    grant allow not-dispatched unlisted "$c"
+    grant allow no-niwa unlisted "$c"
+done
+close_extra=$((7 * ${#close_forms[@]} + 7 * ${#merge_scripts[@]} - 14))
+# Writes that set no close, reads, and text that only names the forms.
+grant allow bound-none unset 'gh api -X PATCH repos/o/r/issues/34 -f title=new'
+grant allow bound-none unset 'gh api -X PATCH repos/o/r/issues/34 -f state=open'
+grant allow bound-none unset 'gh api -X GET repos/o/r/issues -f state=closed'
+grant allow bound-none unset "gh api repos/o/r/issues/34/comments -f body='state=closed'"
+grant allow bound-none unset 'gh pr view 12'
+grant allow bound-none unset 'echo merge-exec.sh'
+grant allow bound-none unset 'cat skills/execute/scripts/merge-exec.sh'
+grant allow bound-none unset 'bash merge-exec_test.sh'
+grant allow bound-none unset '"$P/merge-exec.sh.bak" o/r'
+grant allow bound-none unset "git commit -m 'run merge-exec.sh, then gh pr close 12'"
+grant allow bound-none unset 'grep -n closeIssue file.go'
+# A close or merge script never lifts what else the command earned.
+grant deny  bound-all unset 'gh pr close 12 && curl x' 'curl'
+grant ask   bound-all unset 'bash merge-exec.sh o/r 12 abc && gh auth switch' 'gh auth switch'
+# Through a glob or a run-time name: a dispatched session is denied, grant
+# or not; any other session keeps its verdict.
+grant deny  bound-all unset 'gh p? close 12' 'by a glob'
+grant deny  bound-all unset '$GH pr close 12' 'not literal'
+grant allow not-dispatched unlisted 'gh p? close 12'
+grant allow not-dispatched unlisted '$GH pr close 12'
+
+# --- Text handed to bash -c or sh -c --------------------------------------
+# Read as a command line of its own: what no grant covers applies to every
+# session, and a merge or a close in it is denied to every dispatched
+# session, grant or not, since shell text never takes a grant. A session
+# niwa didn't dispatch keeps its verdict on a merge or a close there.
+grant deny  not-dispatched unset "bash -c 'niwa reap'" 'niwa reap'
+grant deny  no-niwa unset "sh -c 'cd /some/workspace && niwa --no-progress reap'" 'niwa reap'
+grant deny  bound-all unset "bash -lc 'niwa reap'" 'niwa reap'
+grant deny  no-niwa unset "bash -c 'bash -c \"niwa reap\"'" 'niwa reap'
+grant deny  no-niwa unset "bash -c 'curl x'" 'curl'
+grant deny  bound-all unset "bash -c 'gh pr close 12'" 'text handed to a shell runs gh pr close'
+grant deny  bound-none unset "bash -c 'gh pr close 12'" 'gh pr close'
+grant deny  bound-all unset "sh -c 'bash merge-exec.sh o/r 12 abc'" 'shirabe merge script'
+grant deny  record-unusable unset "bash -c 'gh pr close 12'"
+grant allow not-dispatched unset "bash -c 'gh pr close 12'"
+grant allow no-niwa unset "sh -c 'bash merge-exec.sh o/r 12 abc'"
+grant ask   not-dispatched unlisted "bash -c 'gh pr merge 12'"
+grant ask   no-niwa unset "bash -c 'echo niwa reap'"
+grant allow bound-none unset "bash -c 'echo gh pr close 12'"
+grant allow bound-none unset "bash -c 'git status'"
+grant allow bound-none unset 'bash -c "$CMD"'
 
 # --- A failed lookup: today's verdict, though the stub would grant all ----
 # In an unlisted instance today's verdict is deny for a merge and ask for a
@@ -1332,7 +1435,7 @@ grant deny  bound-all listed 'niwa reap'
 grant ask   bound-all listed 'gh auth switch'
 grant ask   bound-all listed 'unset GH_TOKEN'
 grant ask   bound-all listed 'git push --force origin main'
-grant ask   bound-all listed "bash -c 'gh pr merge 12'"
+grant deny  bound-all listed "bash -c 'gh pr merge 12'" 'text handed to a shell runs gh pr merge'
 grant ask   bound-all listed 'echo "unclosed gh pr merge 12'
 grant ask   bound-all listed '$GH pr merge 12'
 grant ask   not-dispatched listed '$GH pr merge 12'
@@ -1343,14 +1446,19 @@ grant ask   no-niwa listed '$GH pr merge 12'
 # listed and an unlisted instance, and through the hook from before the
 # grant (vendored at tests/fixtures/gate-online-2a98f60.sh) in the same
 # instance. Each entry is NEEDS|BASE|COMMAND. NEEDS is the authorities a
-# grant would need, "-" for none, or "!" for the one deliberate change ($GH
-# pr merge, which now asks everywhere). BASE is the verdict the rest of the
+# grant would need, "-" for none, "!" for the one deliberate change ($GH
+# pr merge, which now asks everywhere), or "~" for text handed to bash -c or
+# sh -c that runs a merge or a close. BASE is the verdict the rest of the
 # command earns from the rules no grant covers. The rules:
 #   NEEDS "-": the same verdict as before, for every session.
 #   NEEDS "!": ask, for every session.
+#   NEEDS "~": deny for every dispatched session (bound or record-unusable),
+#   grant or not, since text handed to a shell never takes a grant; the
+#   same verdict as before for every other session.
 #   not-dispatched and every failed lookup: the same verdict as before.
-#   record-unusable: the verdict an unlisted instance got before, but deny
-#   for any command that needs cut-release.
+#   record-unusable: the verdict an unlisted instance got before or
+#   stricter, and deny for any command that needs cut-release or
+#   close-issue.
 #   bound, the grant allowing none of NEEDS: never more permissive than
 #   before.
 #   bound, the grant allowing all of NEEDS: BASE.
@@ -1372,8 +1480,8 @@ compare_cmds=(
     '-|-|git push --force-with-lease origin feature'
     '-|-|git push -f origin feature'
     '-|-|git push origin +feature'
-    "-|-|bash -c 'gh pr merge 12'"
-    '-|-|sh -c "gh issue close 34"'
+    "~|-|bash -c 'gh pr merge 12'"
+    '~|-|sh -c "gh issue close 34"'
     "-|-|eval 'gh release create v1'"
     $'-|-|bash <<\'EOF\'\ngh pr merge 12\nEOF'
     $'-|-|cat <<EOF\n$(gh pr merge 12)\nEOF'
@@ -1401,6 +1509,13 @@ compare_cmds=(
     'merge-pr,close-issue|allow|gh pr merge 12 && gh issue close 34'
     'merge-pr,cut-release|allow|gh pr merge 12; gh release create v1'
     'merge-pr,close-issue,cut-release|allow|gh pr merge 1; gh issue close 2; gh release create v3'
+    'close-issue|allow|gh pr close 12'
+    'close-issue|allow|gh api -X PATCH repos/o/r/issues/34 -f state=closed'
+    "close-issue|allow|$graphql_close_issue"
+    "close-issue|allow|$graphql_close_pr"
+    'merge-pr|allow|bash merge-exec.sh o/r 12 abc'
+    'merge-pr|allow|"$ROOT/skills/coordinate/scripts/land-merge.sh" --session s'
+    "~|-|bash -c 'gh pr close 12'"
 )
 # Every session state, and a few of the failed lookups (each kind of failure
 # has its own rows above).
@@ -1454,7 +1569,7 @@ for name in "${compare_fixtures[@]}"; do
             allowed=0
             total=0
             floor=$base
-            if [ "$needs" != - ] && [ "$needs" != '!' ]; then
+            if [ "$needs" != - ] && [ "$needs" != '!' ] && [ "$needs" != '~' ]; then
                 for a in ${needs//,/ }; do
                     total=$((total + 1))
                     case ",$granted," in
@@ -1470,6 +1585,17 @@ for name in "${compare_fixtures[@]}"; do
             if [ "$needs" = '!' ]; then
                 want="ask"
                 ok=$([ "$got" = ask ] && echo 1)
+            elif [ "$needs" = '~' ]; then
+                case "$name" in
+                    bound-* | record-unusable)
+                        want="deny (shell text a dispatched session runs)"
+                        ok=$([ "$got" = deny ] && echo 1)
+                        ;;
+                    *)
+                        want="$before (as before)"
+                        ok=$([ "$got" = "$before" ] && echo 1)
+                        ;;
+                esac
             elif [ "$needs" = - ]; then
                 want="$before (as before)"
                 ok=$([ "$got" = "$before" ] && echo 1)
@@ -1489,13 +1615,13 @@ for name in "${compare_fixtures[@]}"; do
                         ;;
                     record-unusable)
                         case ",$needs," in
-                            *,cut-release,*)
-                                want="deny (a release is denied when the record can't be used)"
+                            *,cut-release,* | *,close-issue,*)
+                                want="deny (a release or a close is denied when the record can't be used)"
                                 ok=$([ "$got" = deny ] && echo 1)
                                 ;;
                             *)
-                                want="${old_unlisted[$i]} (as an unlisted instance before)"
-                                ok=$([ "$got" = "${old_unlisted[$i]}" ] && echo 1)
+                                want="${old_unlisted[$i]} or stricter (as an unlisted instance before)"
+                                ok=$([ "$(rank "$got")" -ne 9 ] && [ "$(rank "$got")" -ge "$(rank "${old_unlisted[$i]}")" ] && echo 1)
                                 ;;
                         esac
                         ;;
@@ -1760,7 +1886,7 @@ release_cmds=(
     '=|gh api repos/o/r/pulls/12/merge'
     '=|gh pr merge 12'
     '=|gh api -X PUT repos/o/r/pulls/12/merge'
-    '=|gh issue close 34'
+    '>|gh issue close 34'
     '=|$GH workflow run ci.yml'
     '>|gh workflow run prepare-release.yml'
     '>|gh workflow run prepare-release.yml -f version=1.2.3 -f tag=v1.2.3 -f ref=main'
@@ -1880,7 +2006,7 @@ echo "$pass passed, $fail failed"
 # runs once per fixture, instance and command.
 declared=$(grep -cE '^ *(row|grant|calls|timed) [a-z0-9]' "${BASH_SOURCE[0]}")
 expected=$((declared + 4 * (${#failures[@]} - 1) + ${#compare_fixtures[@]} * 2 * ${#compare_cmds[@]}))
-expected=$((expected + extra))
+expected=$((expected + extra + close_extra))
 if [ $((pass + fail)) -ne "$expected" ] || [ "$declared" -eq 0 ]; then
     echo "ran $((pass + fail)) rows, file declares $expected" >&2
     exit 1

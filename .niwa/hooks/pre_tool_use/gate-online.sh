@@ -62,7 +62,9 @@
 #   - text handed to a shell (bash -c, sh -c, eval, a heredoc or here-string
 #     fed to a shell, the line piping into a shell that reads its script
 #     from standard input, the text watch runs, script -c) that mentions a
-#     gated command;
+#     gated command. The literal text of bash -c and sh -c is also scanned
+#     as a command line of its own, and what that finds is added (see "Text
+#     handed to bash -c or sh -c" below);
 #   - inline code handed to an interpreter (python -c, perl -e, ruby -e,
 #     node -e, osascript -e, php -r, lua -e, deno eval, and the code an
 #     interpreter reads from a heredoc, here-string or pipe when it is given
@@ -111,12 +113,43 @@
 #   ask:  gh auth switch, gh release create, gh issue close, unset GH_TOKEN,
 #         git push with --force, --force-with-lease, -f or a +refspec,
 #         a release workflow dispatch
+#   deny, for a dispatched session only (see "Closes and merge scripts"):
+#         gh pr close, a gh api close (below), shirabe's merge scripts
 #
 # niwa reap is denied on a literal niwa with any flags ahead of it: a flag
 # takes at most one value, --no-progress takes none, and the first plain word
-# no flag could own is the subcommand. Text handed to a shell that holds niwa,
-# flags and reap asks, since the hook can't tell whether that text runs as a
+# no flag could own is the subcommand. A reap in the literal text of bash -c
+# or sh -c is denied too. Other text handed to a shell that holds niwa, flags
+# and reap asks, since the hook can't tell whether that text runs as a
 # command. A non-literal command name is read as before.
+#
+# Closes and merge scripts. A dispatched session closes only on its
+# close-issue grant and merges only on its merge-pr grant, whatever command
+# does it. These rules leave a session niwa didn't dispatch (or whose lookup
+# failed) with the verdict it had, allow; a bound session is decided by its
+# grant; a session whose record can't be used is denied. They are:
+#   - gh pr close, under close-issue;
+#   - a gh api close, under close-issue: the GraphQL closeIssue or
+#     closePullRequest mutation, updateIssue or updatePullRequest with CLOSED
+#     anywhere in the call, or a call other than a GET to issues/<n> or
+#     pulls/<n> whose fields set state=closed (-f, -F, --raw-field, --field,
+#     attached or not) or whose body comes from --input, which can't be read;
+#   - shirabe's merge scripts merge-exec.sh, land-merge.sh and coord-merge.sh,
+#     under merge-pr, whether run by name or path, handed to a shell as its
+#     script file, or sourced. A path whose directory is an expansion but
+#     whose last component is literal ("$ROOT/.../land-merge.sh") is read as
+#     the script, grant included, since that is how the coordinator runs it.
+# A match through a glob or a word given at run time ($GH pr close) denies
+# every dispatched session, grant or not.
+#
+# Text handed to bash -c or sh -c. Its literal text is scanned again as a
+# command line of its own, down to three shells deep. What no grant covers
+# there (niwa reap, curl) applies to every session, as on a plain line. A
+# merge, close or release there is denied to every dispatched session, grant
+# or not, since shell text never takes a grant; a session niwa didn't
+# dispatch keeps the verdict it had (an ask where the text mentions a gated
+# command). Text the scan reads as harmless (bash -c 'echo niwa reap') keeps
+# the ask the mention earns.
 #
 # Scratch reap. One reap is allowed: a workspace a check made for itself and
 # declared scratch, reaped with exactly
@@ -191,13 +224,14 @@
 #   bound, lacks it                                          deny
 #   bound, holds it, decider dispatcher                      deny
 #   bound, holds it, decider person, or author exclusion on  handed on
-#   record-unusable, a release needed                        deny
+#   record-unusable, a release or a close needed             deny
 #   record-unusable, otherwise                               as unlisted
 #   not-dispatched, or the lookup failed                     as before
 #
-# "Handed on" is deny for a merge or a release and ask for a close: a
-# dispatched session releases only on its grant, as it merges only on its
-# grant, and one whose record can't be used is denied a release the same way.
+# "Handed on" is deny for a merge, a close and a release: a dispatched
+# session merges, closes and releases only on its grant, and one whose
+# record can't be used is denied a release or a close the same way. An ask
+# there would hang a detached session, with nobody at the prompt.
 # "As unlisted" is the verdict an instance the exemption list doesn't name
 # gets: deny for a merge, ask for a close. "As before" is the
 # verdict this hook gave without the lookup, exemption included, so the
@@ -208,7 +242,12 @@
 # (text handed to a shell, a command name that is an expansion, an unclosed
 # quote, a workflow selector or gh api endpoint it can't read, a match that
 # rests on a glob or a word given at run time) never takes a grant or the
-# exemption, so $GH pr merge asks even in a listed instance.
+# exemption, so $GH pr merge asks even in a listed instance. The rules for
+# dispatched sessions only (gh pr close, gh api closes, merge scripts) keep
+# the verdict a session niwa didn't dispatch had, and leave "as before" and
+# "as unlisted" alone for it. A dispatched session gets one more verdict
+# from the scanner, bonly: what no grant lifts for it (such a rule matched
+# through a glob or a run-time word, or a merge or close in shell text).
 #
 # A release workflow dispatch gets these verdicts too, so before it a session
 # niwa didn't dispatch is asked, as it is before gh release create.
@@ -227,7 +266,9 @@
 # authority means touching rules() (ra), the order list in END, the jq
 # authorities list and handed_on(). Gating another command under an
 # existing authority needs only rules() and mentions(), as the release
-# workflow dispatch does under cut-release.
+# workflow dispatch does under cut-release; a rule for dispatched sessions
+# only sets rbound in rules() and stays out of mentions(), so a session niwa
+# didn't dispatch keeps its verdict on shell text that names it.
 #
 # To remove the exemption, for instance once every merging session is
 # dispatched with a grant: delete the case block below and the merge_exempt
@@ -269,8 +310,10 @@ emit() {
         '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:$d,permissionDecisionReason:$r}}'
 }
 
-VERDICT=$(printf '%s' "$COMMAND" | LC_ALL=C awk -v merge_exempt="$MERGE_EXEMPT" \
-    -v undispatched_release_dispatch="$UNDISPATCHED_RELEASE_DISPATCH" '
+# The scanner: an awk program that reads one command line on stdin and prints
+# its verdict line (see END). It runs once on the command, and once more on
+# each literal text handed to bash -c or sh -c that it wrote to innerdir.
+GATE_AWK='
 BEGIN { RS = "\001" }
 { src = (NR == 1) ? $0 : src "\001" $0 }
 
@@ -1042,6 +1085,29 @@ function gated(d, r, au) {
     if (rank[d] > rank[today]) { today = d; todayr = r }
 }
 
+# A rule for dispatched sessions only, needing authority au: a session niwa
+# did not dispatch keeps the verdict it had (today and base are untouched),
+# a bound one is decided by its grant, and one whose record cannot be used
+# gets nonex. With nogrant (a match through a glob or a run-time word) no
+# grant lifts it either: bonly holds it for every dispatched session.
+function bgated(d, r, au, nogrant) {
+    needs[au] = 1
+    if (rank[d] > rank[nonex]) { nonex = d; nonexr = r }
+    if (nogrant && rank[d] > rank[bonly]) { bonly = d; bonlyr = r }
+}
+
+# Whether command name w (a basename) is one of shirabe merge scripts,
+# each of which merges a pull request inside itself.
+function mergescript(w) {
+    return w ~ /^(merge-exec|land-merge|coord-merge)\.sh$/
+}
+
+# The last path component of word w, or "" when it holds an expansion.
+function basename(w) {
+    sub(/.*\//, "", w)
+    return w ~ /\$/ ? "" : w
+}
+
 # The positions of the two subcommand words of a gh command in segw[s, a..m],
 # read as gh reads them: flags before either word are skipped, and so is the
 # value of -R or --repo given as its own word, so gh pr -R o/r merge is a
@@ -1107,9 +1173,14 @@ function dispatch(w, dyn) {
 # Rules for command head h whose arguments are segw[s, a..m].
 # Sets rd, rr and ra (the authority a grant would need, or ""), and rrelease
 # for a release workflow dispatch; returns 1 on a match.
-function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, mp, pat, pass) {
-    rd = ""; rr = ""; ra = ""; rrelease = 0
+function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, mp, pat, pass, clos, issue, stclosed, upd, cl, inp) {
+    rd = ""; rr = ""; ra = ""; rrelease = 0; rbound = 0
     if (h ~ /^(curl|wget|nc|ncat|netcat)$/) { rd = "deny"; rr = h; return 1 }
+    # shirabe merge scripts, run by name or path, or sourced.
+    if (mergescript(h)) { rd = "deny"; rr = "shirabe merge script " h; ra = "merge-pr"; rbound = 1; return 1 }
+    if ((h == "source" || h == ".") && a <= m && mergescript(basename(segw[s, a]))) {
+        rd = "deny"; rr = "shirabe merge script " basename(segw[s, a]); ra = "merge-pr"; rbound = 1; return 1
+    }
     if (h == "gh") {
         # Each subcommand word is compared through kw(): a glob that could
         # be the word, or a word given at run time, counts (and sets
@@ -1120,6 +1191,7 @@ function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, 
         else if (pair(s, g1, "auth", g2, "switch", m)) { rd = "ask";  rr = "gh auth switch" }
         else if (pair(s, g1, "release", g2, "create", m)) { rd = "ask"; rr = "gh release create"; ra = "cut-release" }
         else if (pair(s, g1, "issue", g2, "close", m)) { rd = "ask";  rr = "gh issue close"; ra = "close-issue" }
+        else if (pair(s, g1, "pr", g2, "close", m))    { rd = "deny"; rr = "gh pr close"; ra = "close-issue"; rbound = 1 }
         else if (pair(s, g1, "workflow", g2, "run", m)) {
             # The selector is the one word left after the flags and the
             # values of the flags that take one; none, or two or more, can
@@ -1138,6 +1210,24 @@ function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, 
             if (r == 2) guessed = 1
             meth = ghmethod(s, g1 + 1, m)
             merge = ""
+            # A close: the GraphQL closeIssue or closePullRequest mutation,
+            # updateIssue or updatePullRequest with CLOSED anywhere in the
+            # call, or a write other than GET to issues/<n> or pulls/<n>
+            # whose fields set state=closed or whose body comes from
+            # --input, which cannot be read.
+            clos = ""; issue = 0; stclosed = 0; upd = 0; cl = 0; inp = 0
+            for (k = g1 + 1; k <= m; k++) {
+                x = segw[s, k]; lx = tolower(x)
+                if (x ~ /closeIssue|closePullRequest/) clos = "gh api close mutation"
+                if (x ~ /updateIssue|updatePullRequest/) upd = 1
+                if (x ~ /CLOSED/) cl = 1
+                if (lx ~ /(^|^-f|[^a-z0-9_])state=["\047]?closed["\047]?$/) stclosed = 1
+                if (x ~ /^--input(=|$)/) inp = 1
+                if (lx ~ /(^|\/)(issues|pulls)\/[^\/?# \t]+\/?([?#].*)?$/) issue = 1
+            }
+            if (clos == "" && upd && cl) clos = "gh api close mutation"
+            if (clos == "" && issue && meth != "GET" && stclosed) clos = "gh api issue or pull request close"
+            if (clos == "" && issue && meth != "GET" && inp) clos = "gh api issue or pull request write whose body can\047t be read"
             for (k = g1 + 1; k <= m; k++) {
                 x = segw[s, k]
                 if (x ~ /mergePullRequest|enablePullRequestAutoMerge/) merge = "gh api merge mutation"
@@ -1166,6 +1256,8 @@ function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, 
                 rd = "deny"; rr = "gh api names a merge and a workflow dispatch"; ra = ""
             } else if (merge != "") {
                 rd = "deny"; rr = merge; ra = "merge-pr"
+            } else if (clos != "" && rd == "") {
+                rd = "deny"; rr = clos; ra = "close-issue"; rbound = 1
             } else if (rd == "" && meth != "GET") {
                 # An endpoint that is wholly an expansion can not be read: a
                 # call that may write through it asks.
@@ -1271,6 +1363,31 @@ function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, 
         return 0
     }
     if (h ~ /^(bash|sh|zsh|dash|ksh|mksh|fish|csh|tcsh|pwsh|eval)$/) {
+        if (h != "eval") {
+            # The shell options, then either the -c text or the script
+            # file. A script file that is a shirabe merge script is a merge;
+            # the -c text of bash or sh is kept for its own scan (see scan()
+            # in the shell part).
+            cl = 0
+            for (k = a; k <= m; k++) {
+                x = segw[s, k]
+                if (x == "--") { k++; break }
+                if (x ~ /^--/) { if (x ~ /^--(rcfile|init-file)$/) k++; continue }
+                if (x !~ /^[-+]/ || x == "-") break
+                if (x ~ /^-[A-Za-z]*c/) cl = 1
+                if (x ~ /^[-+][A-Za-z]*[oO]$/) k++
+            }
+            if (k <= m && !cl && !segx[s, k] && mergescript(basename(segw[s, k]))) {
+                rd = "deny"; rr = "shirabe merge script " basename(segw[s, k]); ra = "merge-pr"; rbound = 1
+                return 1
+            }
+            if (k <= m && cl && !strict && innerdir != "" && (h == "bash" || h == "sh") &&
+                !segd[s, k] && !segx[s, k]) {
+                ninner++
+                printf "%s", segw[s, k] > (innerdir "." ninner)
+                close(innerdir "." ninner)
+            }
+        }
         t = body[s]
         for (k = a; k <= m; k++) t = t " " segw[s, k]
         if (h != "eval" && body[s] == "" && readsin(s, a, m)) t = t " " src   # reads the script from a pipe
@@ -1566,6 +1683,14 @@ function evalcmd(s, k, m,   x, h, g, j, e, t, ns, n, rs, ng, ph, c, v, sp) {
     x = segw[s, k]
     h = headname(s, k)
     if (segx[s, k] || (segd[s, k] && x ~ /\$/)) {
+        # A path held partly in a variable whose last component is literal
+        # and names a shirabe merge script ("$ROOT/skills/execute/scripts/
+        # merge-exec.sh"): the script is known, so it is read as one, grant
+        # included, as the coordinator land step runs it.
+        if (!segx[s, k] && mergescript(basename(x))) {
+            bgated("deny", "shirabe merge script " basename(x), "merge-pr")
+            return
+        }
         # The command name is an expansion: ask if a gated command would fit.
         # No grant and no exemption reaches a command the scanner cannot read.
         split("gh niwa git", g, " ")
@@ -1574,7 +1699,15 @@ function evalcmd(s, k, m,   x, h, g, j, e, t, ns, n, rs, ng, ph, c, v, sp) {
         # held in a variable.
         strict = 1
         for (j = 1; j <= 3; j++)
-            if (rules(s, g[j], k + 1, m)) { strict = 0; verdict("ask", "command name is not literal; would be " rr); return }
+            if (rules(s, g[j], k + 1, m)) {
+                strict = 0
+                # A rule for dispatched sessions only leaves an undispatched
+                # session verdict alone; a dispatched one is denied, grant
+                # or not.
+                if (rbound) bgated(rd, "command name is not literal; would be " rr, ra, 1)
+                else verdict("ask", "command name is not literal; would be " rr)
+                return
+            }
         strict = 0
         return
     }
@@ -1603,7 +1736,8 @@ function evalcmd(s, k, m,   x, h, g, j, e, t, ns, n, rs, ng, ph, c, v, sp) {
     if (rules(s, h, k + 1, m)) {
         # A match through a pattern or a run-time word goes through verdict(),
         # so it never takes a grant or the exemption.
-        if (guessed) verdict(rd, rr ", by a glob or a word given at run time")
+        if (rbound) bgated(rd, rr (guessed ? ", by a glob or a word given at run time" : ""), ra, guessed)
+        else if (guessed) verdict(rd, rr ", by a glob or a word given at run time")
         else if (ra != "") gated(rd, rr, ra)
         else verdict(rd, rr)
     }
@@ -1619,7 +1753,9 @@ function globhead(s, k, m, re,   c, nc, j, t, nm, d, r) {
     for (j = 1; j <= nc; j++) {
         if (c[j] !~ re) continue
         nm++
-        if (rules(s, c[j], k + 1, m) && rank[rd] > rank[d]) { d = rd; r = rr }
+        if (!rules(s, c[j], k + 1, m)) continue
+        if (rbound) { bgated(rd, "command name is a glob pattern; could be " rr, ra, 1); continue }
+        if (rank[rd] > rank[d]) { d = rd; r = rr }
     }
     if (d != "") verdict((nm == 1) ? d : "ask", "command name is a glob pattern; could be " r)
     nc = split("command builtin exec nohup setsid nocorrect noglob stdbuf env sudo doas nice timeout gtimeout time caffeinate arch script watch xargs find fd", c, " ")
@@ -1636,7 +1772,7 @@ function field(v, empty) { return v == "" ? empty : v }
 
 END {
     rank[""] = 0; rank["ask"] = 1; rank["deny"] = 2
-    today = ""; todayr = ""; nonex = ""; nonexr = ""; base = ""; baser = ""
+    today = ""; todayr = ""; nonex = ""; nonexr = ""; base = ""; baser = ""; bonly = ""; bonlyr = ""
     ambiguous = ""
     scan()
     for (s = 1; s <= nseg; s++) evalseg(s)
@@ -1652,20 +1788,100 @@ END {
     for (k = 1; k <= 3; k++)
         if (order[k] in needs) list = list (list == "" ? "" : ",") order[k]
     # One line, tab-separated, no field empty: verdict and reason for today,
-    # nonex and base, then the needed authorities.
-    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", field(today, "allow"), field(todayr, "-"),
+    # nonex, base and bonly, then the needed authorities.
+    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", field(today, "allow"), field(todayr, "-"),
         field(nonex, "allow"), field(nonexr, "-"), field(base, "allow"), field(baser, "-"),
-        field(list, "-")
+        field(bonly, "allow"), field(bonlyr, "-"), field(list, "-")
 }
-')
-STATUS=$?
+'
+
+# scan TEXT INNERDIR: prints the scanner's verdict line for TEXT. With
+# INNERDIR, each literal text handed to bash -c or sh -c is written there as
+# a file of its own.
+scan() {
+    printf '%s' "$1" | LC_ALL=C awk -v merge_exempt="$MERGE_EXEMPT" \
+        -v undispatched_release_dispatch="$UNDISPATCHED_RELEASE_DISPATCH" \
+        -v innerdir="$2" "$GATE_AWK"
+}
+
+# rank_of VERDICT: 0 allow, 1 ask, 2 deny.
+rank_of() {
+    case "$1" in deny) echo 2 ;; ask) echo 1 ;; *) echo 0 ;; esac
+}
+
+# Text handed to bash -c or sh -c is scanned as a command line of its own,
+# down to INNER_DEPTH shells deep, and its verdict joins the command's:
+#   - what no grant covers (its base) applies to every session, so
+#     bash -c 'niwa reap' is denied as niwa reap is;
+#   - every rule it holds, merges and closes included, applies to a
+#     dispatched session with or without a grant (bonly), since text handed
+#     to a shell never takes a grant; and to a session whose record can't be
+#     used (nonex);
+#   - a session niwa didn't dispatch gets nothing more from it than base, so
+#     its verdict on a merge or close in shell text is the one it had.
+# The text still asks where it mentions a gated command, as before; a text
+# the scanner reads as allowed (bash -c 'echo niwa reap') keeps that ask.
+INNER_DEPTH=3
+STATUS=0
+INNER=$(mktemp -d "${TMPDIR:-/tmp}/gate-online-inner.XXXXXX" 2>/dev/null) || INNER=
+VERDICT=$(scan "$COMMAND" "${INNER:+$INNER/0}") || STATUS=1
 
 # A tab is IFS whitespace, so read would merge an empty field into the next;
 # END prints a placeholder ("-", or "allow" for a verdict) instead of an
 # empty field. An empty NEEDS therefore means awk printed nothing at all.
-IFS='	' read -r TODAY TODAY_WHY NONEX NONEX_WHY BASE BASE_WHY NEEDS <<EOF
+IFS='	' read -r TODAY TODAY_WHY NONEX NONEX_WHY BASE BASE_WHY BONLY BONLY_WHY NEEDS <<EOF
 $VERDICT
 EOF
+
+# join FIELD REASON VERDICT WHY: raises the named pair to VERDICT when that
+# is more restrictive.
+join() {
+    if [ "$(rank_of "$3")" -gt "$(rank_of "${!1}")" ]; then
+        printf -v "$1" '%s' "$3"
+        printf -v "$2" '%s' "$4"
+    fi
+}
+
+if [ -n "$INNER" ] && [ "$STATUS" -eq 0 ] && [ -n "$NEEDS" ]; then
+    depth=0
+    level=0
+    while [ "$depth" -lt "$INNER_DEPTH" ]; do
+        depth=$((depth + 1))
+        next=$((level + 1))
+        found=0
+        for f in "$INNER/$level".*; do
+            [ -f "$f" ] || continue
+            found=1
+            # The x keeps a trailing newline of the text.
+            t=$(cat "$f"; printf x)
+            v=$(scan "${t%x}" "$INNER/$next.${f##*/}") || { STATUS=1; break 2; }
+            IFS='	' read -r _ _ i_nonex i_nonex_why i_base i_base_why _ _ i_needs <<EOF
+$v
+EOF
+            [ -n "$i_needs" ] || { STATUS=1; break 2; }
+            why="text handed to a shell runs"
+            join TODAY TODAY_WHY "$i_base" "$why $i_base_why"
+            join BASE BASE_WHY "$i_base" "$why $i_base_why"
+            join NONEX NONEX_WHY "$i_nonex" "$why $i_nonex_why"
+            join BONLY BONLY_WHY "$i_nonex" "$why $i_nonex_why"
+            # A merge, close or release there is denied outright, never
+            # asked: an ask hangs a detached session.
+            [ "$i_needs" = "-" ] || join BONLY BONLY_WHY deny "$why $i_nonex_why"
+            if [ "$i_needs" != "-" ]; then
+                for a in ${i_needs//,/ }; do
+                    case ",$NEEDS," in
+                        *",$a,"*) ;;
+                        ,-,) NEEDS=$a ;;
+                        *) NEEDS=$NEEDS,$a ;;
+                    esac
+                done
+            fi
+        done
+        [ "$found" -eq 1 ] || break
+        level=$next
+    done
+fi
+[ -n "$INNER" ] && rm -rf "$INNER"
 
 if [ "$STATUS" -ne 0 ] || [ -z "$NEEDS" ]; then
     emit ask "gate-online hook could not inspect the command"
@@ -1956,16 +2172,19 @@ case "$STATE" in
     record-unusable)
         # The session is the dispatch's own, but its record can't be read:
         # it gets what an instance off the exemption list gets, except that
-        # a release is denied: a dispatched session releases only on its
-        # grant, and this one's can't be read.
-        case ",$NEEDS," in
-            *,cut-release,*)
-                if [ "$NONEX" != deny ]; then
-                    NONEX=deny
-                    NONEX_WHY="cut-release can't be confirmed"
-                fi
-                ;;
-        esac
+        # a release or a close is denied: a dispatched session releases and
+        # closes only on its grant, and this one's can't be read. An ask
+        # would hang a detached session with nobody at the prompt.
+        for a in cut-release close-issue; do
+            case ",$NEEDS," in
+                *",$a,"*)
+                    if [ "$NONEX" != deny ]; then
+                        NONEX=deny
+                        NONEX_WHY="$a can't be confirmed"
+                    fi
+                    ;;
+            esac
+        done
         decide "$NONEX" "$NONEX_WHY (the session's dispatch record can't be used)"
         exit 0
         ;;
@@ -1976,8 +2195,9 @@ case "$STATE" in
         ;;
 esac
 
-# Bound: start from the rules no grant covers, then add each needed
-# authority's verdict; the most restrictive wins, the first reason a tie.
+# Bound: start from the rules no grant covers, then add what no grant lifts
+# for a dispatched session (bonly), then each needed authority's verdict;
+# the most restrictive wins, the first reason a tie.
 FINAL=$BASE
 FINAL_WHY=$BASE_WHY
 raise() {
@@ -1989,12 +2209,14 @@ raise() {
         FINAL_WHY=$2
     fi
 }
+raise "$BONLY" "$BONLY_WHY"
 
 # handed_on AUTHORITY: the verdict for a held authority whose decision is
-# handed on. For a merge or a close it is what an instance off the exemption
-# list gets; a release is denied, as a merge is.
+# handed on: deny for each. A dispatched session merges, closes and releases
+# only on its grant, and an ask would hang a detached one with nobody at the
+# prompt.
 handed_on() {
-    case "$1" in merge-pr | cut-release) echo deny ;; *) echo ask ;; esac
+    echo deny
 }
 
 # lookup()'s answer, one value per line: $1 bound, $2 the level, $3 the
