@@ -1343,6 +1343,9 @@ for c in "${merge_scripts[@]}"; do
     grant allow not-dispatched unlisted "$c"
     grant allow no-niwa unlisted "$c"
 done
+# The expected count reads each grant line once; each loop body above runs
+# its 7 grant lines once per form, so the loops add 7 per form, less the 14
+# lines the count already read. A row added to a loop body changes the 7.
 close_extra=$((7 * ${#close_forms[@]} + 7 * ${#merge_scripts[@]} - 14))
 # Writes that set no close, reads, and text that only names the forms.
 grant allow bound-none unset 'gh api -X PATCH repos/o/r/issues/34 -f title=new'
@@ -1415,6 +1418,10 @@ grant allow not-dispatched unset "eval 'gh pr close 12'"
 grant allow no-niwa unset "echo 'gh pr close 12' | bash"
 grant allow bound-none unset "eval 'git status'"
 grant allow bound-none unset "python3 -c 'print(1)'"
+# Text nested deeper than three shells isn't read: a dispatched session is
+# denied it, grant or not.
+grant deny  bound-all unset "bash -c 'bash -c \"bash -c \\\"bash -c date\\\"\"'" 'nested too deep'
+grant deny  bound-none unset "bash -c 'bash -c \"bash -c \\\"bash -c date\\\"\"'" 'nested too deep'
 
 # --- A failed lookup: today's verdict, though the stub would grant all ----
 # In an unlisted instance today's verdict is deny for a merge and ask for a

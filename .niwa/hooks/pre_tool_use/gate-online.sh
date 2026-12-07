@@ -58,7 +58,9 @@
 # This is text inspection, not a shell parser. It does not expand variables,
 # follow aliases or functions defined elsewhere, read script files, or see
 # what a program does once it runs (a script calling the GitHub API, for
-# instance). Where it can tell that it cannot tell, it asks:
+# instance). Where it can tell that it cannot tell, it asks (a dispatched
+# session is denied instead where the text names a merge or a close, see
+# "Text handed to bash -c or sh -c" below):
 #   - text handed to a shell (bash -c, sh -c, eval, a heredoc or here-string
 #     fed to a shell, the line piping into a shell that reads its script
 #     from standard input, the text watch runs, script -c) that mentions a
@@ -239,7 +241,8 @@
 # record can't be used is denied a release or a close the same way. An ask
 # there would hang a detached session, with nobody at the prompt.
 # "As unlisted" is the verdict an instance the exemption list doesn't name
-# gets: deny for a merge, ask for a close. "As before" is the
+# gets: deny for a merge, ask for a close (a session whose record can't be
+# used is still denied a close, as the table says). "As before" is the
 # verdict this hook gave without the lookup, exemption included, so the
 # exemption list now matters only to sessions niwa didn't dispatch. Every
 # other rule keeps its verdict for every session, and the final verdict is
@@ -701,7 +704,9 @@ function flagreap(t) {
 # dispatched sessions only. Text handed to a shell that is not scanned again
 # (eval, a heredoc, a pipe into a shell, another shell, inline code) and
 # names one is denied to every dispatched session, grant or not, and leaves
-# any other session with the verdict it had.
+# any other session with the verdict it had. Its patterns restate the close
+# forms in rules() and the names in mergescript(): a form added there must
+# be added here too.
 function bmentions(t) {
     return t ~ /gh[ \t\n]+([^\n;&|]*[ \t\n]+)?pr[ \t\n]+([^\n;&|]*[ \t\n]+)?close([^A-Za-z0-9_-]|$)/ ||
            t ~ /closeIssue|closePullRequest|(merge-exec|land-merge|coord-merge)\.sh/ ||
@@ -1837,7 +1842,8 @@ END {
 }
 '
 
-# scan TEXT INNERDIR: prints the scanner's verdict line for TEXT. With
+# scan TEXT INNERDIR: runs the awk scanner above (whose own scan() function
+# reads one command line) and prints its verdict line for TEXT. With
 # INNERDIR, each literal text handed to bash -c or sh -c is written there as
 # a file of its own.
 scan() {
@@ -1866,6 +1872,7 @@ rank_of() {
 INNER_DEPTH=3
 STATUS=0
 INNER=$(mktemp -d "${TMPDIR:-/tmp}/gate-online-inner.XXXXXX" 2>/dev/null) || INNER=
+[ -n "$INNER" ] && trap 'rm -rf "$INNER"' EXIT
 VERDICT=$(scan "$COMMAND" "${INNER:+$INNER/0}") || STATUS=1
 
 # A tab is IFS whitespace, so read would merge an empty field into the next;
@@ -1897,6 +1904,8 @@ if [ -n "$INNER" ] && [ "$STATUS" -eq 0 ] && [ -n "$NEEDS" ]; then
             # The x keeps a trailing newline of the text.
             t=$(cat "$f"; printf x)
             v=$(scan "${t%x}" "$INNER/$next.${f##*/}") || { STATUS=1; break 2; }
+            # The inner bonly isn't read: every rule that sets it (bgated)
+            # also raises nonex, which joins bonly below.
             IFS='	' read -r _ _ i_nonex i_nonex_why i_base i_base_why _ _ i_needs <<EOF
 $v
 EOF
@@ -1922,6 +1931,24 @@ EOF
         [ "$found" -eq 1 ] || break
         level=$next
     done
+    # Text nested deeper than INNER_DEPTH isn't read. It can't take a grant,
+    # so a dispatched session is denied it rather than asked. It could be a
+    # merge or a close, so both are needed: that is what makes the lookup run.
+    if [ "$STATUS" -eq 0 ]; then
+        for f in "$INNER/$level".*; do
+            [ -f "$f" ] || continue
+            for a in merge-pr close-issue; do
+                case ",$NEEDS," in
+                    *",$a,"*) ;;
+                    ,-,) NEEDS=$a ;;
+                    *) NEEDS=$NEEDS,$a ;;
+                esac
+            done
+            join NONEX NONEX_WHY deny "text handed to a shell nested too deep to read"
+            join BONLY BONLY_WHY deny "text handed to a shell nested too deep to read"
+            break
+        done
+    fi
 fi
 [ -n "$INNER" ] && rm -rf "$INNER"
 
@@ -2254,8 +2281,10 @@ raise() {
 raise "$BONLY" "$BONLY_WHY"
 
 # handed_on AUTHORITY: the verdict for a held authority whose decision is
-# handed on: deny for each. A dispatched session merges, closes and releases
-# only on its grant, and an ask would hang a detached one with nobody at the
+# handed on. It is deny for every authority today, and keeps the argument so
+# a later authority can be handed on differently. A dispatched session
+# merges, closes and releases only on its grant, and an ask would hang a
+# detached one with nobody at the
 # prompt.
 handed_on() {
     echo deny
