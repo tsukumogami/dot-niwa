@@ -1365,6 +1365,20 @@ grant deny  bound-all unset 'gh p? close 12' 'by a glob'
 grant deny  bound-all unset '$GH pr close 12' 'not literal'
 grant allow not-dispatched unlisted 'gh p? close 12'
 grant allow not-dispatched unlisted '$GH pr close 12'
+# A GraphQL call whose query can't be read (a file, standard input, --input
+# or an expansion) could merge or close, so it needs both grants.
+grant deny  bound-none unset 'gh api graphql -F query=@close.graphql' 'needs merge-pr'
+grant deny  bound-merge unset 'gh api graphql -F query=@close.graphql' 'needs close-issue'
+grant allow bound-merge-close unset 'gh api graphql -F query=@close.graphql'
+grant deny  bound-none unset "gh api graphql -f query=@- <<< 'mutation { x }'" 'needs merge-pr'
+grant deny  bound-none unset 'gh api graphql --input body.json' 'needs merge-pr'
+grant deny  bound-none unset 'gh api graphql -f query="$Q"' 'needs merge-pr'
+grant deny  bound-none unset 'gh api graphql -f query="$(cat q.graphql)"' 'needs merge-pr'
+grant deny  bound-none unset 'gh api graphql --raw-field=query=@q.graphql' 'needs merge-pr'
+grant deny  record-unusable unlisted 'gh api graphql -F query=@close.graphql'
+grant allow not-dispatched unlisted 'gh api graphql -F query=@close.graphql'
+grant allow bound-none unset "gh api graphql -f query='query { viewer { login } }'"
+grant allow bound-none unset "gh api graphql -f query='query(\$n:Int!) { repository(owner:\"o\",name:\"r\") { pullRequest(number:\$n) { title } } }' -F n=3"
 
 # --- Text handed to bash -c or sh -c --------------------------------------
 # Read as a command line of its own: what no grant covers applies to every
@@ -1387,6 +1401,20 @@ grant ask   no-niwa unset "bash -c 'echo niwa reap'"
 grant allow bound-none unset "bash -c 'echo gh pr close 12'"
 grant allow bound-none unset "bash -c 'git status'"
 grant allow bound-none unset 'bash -c "$CMD"'
+# Shell text not scanned again (eval, another shell, a pipe or here-string
+# into a shell, inline code) that names a close or a merge script: denied to
+# every dispatched session, grant or not; others keep their verdict.
+grant deny  bound-none unset "eval 'gh pr close 12'" 'names a close or a merge script'
+grant deny  bound-all unset "zsh -c 'gh pr close 12'" 'names a close or a merge script'
+grant deny  bound-all unset "echo 'gh pr close 12' | bash" 'names a close or a merge script'
+grant deny  bound-all unset "bash <<< 'gh pr close 12'" 'names a close or a merge script'
+grant deny  bound-all unset "python3 -c 'import os; os.system(\"gh pr close 12\")'" 'names a close or a merge script'
+grant deny  bound-all unset 'eval "bash merge-exec.sh o/r 12 abc"' 'names a close or a merge script'
+grant deny  record-unusable unset "eval 'gh pr close 12'"
+grant allow not-dispatched unset "eval 'gh pr close 12'"
+grant allow no-niwa unset "echo 'gh pr close 12' | bash"
+grant allow bound-none unset "eval 'git status'"
+grant allow bound-none unset "python3 -c 'print(1)'"
 
 # --- A failed lookup: today's verdict, though the stub would grant all ----
 # In an unlisted instance today's verdict is deny for a merge and ask for a

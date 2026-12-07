@@ -138,7 +138,10 @@
 #     under merge-pr, whether run by name or path, handed to a shell as its
 #     script file, or sourced. A path whose directory is an expansion but
 #     whose last component is literal ("$ROOT/.../land-merge.sh") is read as
-#     the script, grant included, since that is how the coordinator runs it.
+#     the script, grant included, since that is how the coordinator runs it;
+#   - a gh api graphql call whose query can't be read (query=@file or @-,
+#     --input, or an expansion), under both merge-pr and close-issue, since
+#     it could be either.
 # A match through a glob or a word given at run time ($GH pr close) denies
 # every dispatched session, grant or not.
 #
@@ -149,7 +152,10 @@
 # or not, since shell text never takes a grant; a session niwa didn't
 # dispatch keeps the verdict it had (an ask where the text mentions a gated
 # command). Text the scan reads as harmless (bash -c 'echo niwa reap') keeps
-# the ask the mention earns.
+# the ask the mention earns. Shell text that isn't scanned again (eval,
+# zsh -c and the other shells, a pipe, heredoc or here-string into a shell,
+# inline interpreter code) and names a close or a merge script is denied to
+# every dispatched session the same way, grant or not.
 #
 # Scratch reap. One reap is allowed: a workspace a check made for itself and
 # declared scratch, reaped with exactly
@@ -691,6 +697,25 @@ function flagreap(t) {
     return t ~ /niwa[ \t\n]+(-[^ \t\n;&|]*[ \t\n]+([^- \t\n;&|][^ \t\n;&|]*[ \t\n]+)?)*reap([^-A-Za-z0-9_.\/=:+]|$)/
 }
 
+# Whether text t names a close or a shirabe merge script, the rules for
+# dispatched sessions only. Text handed to a shell that is not scanned again
+# (eval, a heredoc, a pipe into a shell, another shell, inline code) and
+# names one is denied to every dispatched session, grant or not, and leaves
+# any other session with the verdict it had.
+function bmentions(t) {
+    return t ~ /gh[ \t\n]+([^\n;&|]*[ \t\n]+)?pr[ \t\n]+([^\n;&|]*[ \t\n]+)?close([^A-Za-z0-9_-]|$)/ ||
+           t ~ /closeIssue|closePullRequest|(merge-exec|land-merge|coord-merge)\.sh/ ||
+           t ~ /update(Issue|PullRequest)[^\n]*CLOSED/ ||
+           tolower(t) ~ /(issues|pulls)\/[^ \t\n\/]+[^\n;&|]*state=["\047]?closed/
+}
+
+# A dispatched-session deny for text t handed to name, when t names a close
+# or a merge script (see bmentions()).
+function bshelltext(name, t) {
+    if (bmentions(t) || bmentions(loosen(t)))
+        bgated("deny", "text handed to " name " names a close or a merge script", "merge-pr close-issue", 1)
+}
+
 # mentions() less its force push reading, which each caller adds its own way.
 function gmentions(t) {
     return t ~ /gh[ \t\n]+(pr[ \t\n]+merge|repo[ \t\n]+delete|auth[ \t\n]+switch|release[ \t\n]+create|issue[ \t\n]+close)/ ||
@@ -1090,8 +1115,9 @@ function gated(d, r, au) {
 # a bound one is decided by its grant, and one whose record cannot be used
 # gets nonex. With nogrant (a match through a glob or a run-time word) no
 # grant lifts it either: bonly holds it for every dispatched session.
-function bgated(d, r, au, nogrant) {
-    needs[au] = 1
+# au may list several authorities, separated by spaces: each is needed.
+function bgated(d, r, au, nogrant,   i, n, aus) {
+    n = split(au, aus, " "); for (i = 1; i <= n; i++) needs[aus[i]] = 1
     if (rank[d] > rank[nonex]) { nonex = d; nonexr = r }
     if (nogrant && rank[d] > rank[bonly]) { bonly = d; bonlyr = r }
 }
@@ -1173,7 +1199,7 @@ function dispatch(w, dyn) {
 # Rules for command head h whose arguments are segw[s, a..m].
 # Sets rd, rr and ra (the authority a grant would need, or ""), and rrelease
 # for a release workflow dispatch; returns 1 on a match.
-function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, mp, pat, pass, clos, issue, stclosed, upd, cl, inp) {
+function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, mp, pat, pass, clos, issue, stclosed, upd, cl, inp, gql, ghid, v, resc) {
     rd = ""; rr = ""; ra = ""; rrelease = 0; rbound = 0
     if (h ~ /^(curl|wget|nc|ncat|netcat)$/) { rd = "deny"; rr = h; return 1 }
     # shirabe merge scripts, run by name or path, or sourced.
@@ -1215,9 +1241,17 @@ function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, 
             # call, or a write other than GET to issues/<n> or pulls/<n>
             # whose fields set state=closed or whose body comes from
             # --input, which cannot be read.
-            clos = ""; issue = 0; stclosed = 0; upd = 0; cl = 0; inp = 0
+            # A GraphQL call whose query cannot be read (from a file or
+            # standard input with @, from --input, or an expansion) could be
+            # a merge or a close, so it needs both grants.
+            clos = ""; issue = 0; stclosed = 0; upd = 0; cl = 0; inp = 0; gql = 0; ghid = 0
             for (k = g1 + 1; k <= m; k++) {
                 x = segw[s, k]; lx = tolower(x)
+                if (lx ~ /(^|\/)graphql\/?$/) gql = 1
+                if (x ~ /^(-[fF]|--raw-field=|--field=)?query=/) {
+                    v = x; sub(/^[^=]*query=/, "", v); if (x ~ /^--(raw-)?field=/) { v = x; sub(/^--(raw-)?field=query=/, "", v) }
+                    if (segd[s, k] || v ~ /^@/) ghid = 1
+                }
                 if (x ~ /closeIssue|closePullRequest/) clos = "gh api close mutation"
                 if (x ~ /updateIssue|updatePullRequest/) upd = 1
                 if (x ~ /CLOSED/) cl = 1
@@ -1258,6 +1292,8 @@ function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, 
                 rd = "deny"; rr = merge; ra = "merge-pr"
             } else if (clos != "" && rd == "") {
                 rd = "deny"; rr = clos; ra = "close-issue"; rbound = 1
+            } else if (gql && (ghid || inp) && rd == "") {
+                rd = "deny"; rr = "gh api graphql call whose query can\047t be read"; ra = "merge-pr close-issue"; rbound = 1
             } else if (rd == "" && meth != "GET") {
                 # An endpoint that is wholly an expansion can not be read: a
                 # call that may write through it asks.
@@ -1386,11 +1422,15 @@ function rules(s, h, a, m,   x, k, meth, t, n, w, wd, merge, ep, writes, lx, r, 
                 ninner++
                 printf "%s", segw[s, k] > (innerdir "." ninner)
                 close(innerdir "." ninner)
+                resc = 1
             }
         }
         t = body[s]
         for (k = a; k <= m; k++) t = t " " segw[s, k]
         if (h != "eval" && body[s] == "" && readsin(s, a, m)) t = t " " src   # reads the script from a pipe
+        # Text scanned again is decided by that scan; any other is read
+        # for a close or a merge script here.
+        if (!resc) bshelltext(h, t)
         if (mentions(t)) { rd = "ask"; rr = "text handed to " h " mentions a gated command"; return 1 }
         return 0
     }
@@ -1453,6 +1493,7 @@ function interp(s, h, a, m,   f, k, x, t, inl, pos, fileprog) {
         if (pos) return 0
         t = (body[s] != "") ? body[s] : src
     }
+    bshelltext(h, t)
     # Three readings side by side, any one of which asks: the strict walk,
     # the wide reading, and the denied-pair reading.
     if (imentions(t) || wmentions(t) || comention(loosen(t))) {
@@ -1539,6 +1580,7 @@ function actin(w, mk, c,   j) {
 
 # Text a wrapper hands to a shell.
 function shelltext(name, t) {
+    bshelltext(name, t)
     if (mentions(t)) verdict("ask", "text handed to " name " mentions a gated command")
 }
 
