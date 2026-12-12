@@ -50,10 +50,12 @@ EOF
 printf '%s; %s' "$step1" "$step2" >"$work/expected"
 
 # The expected before-remove command. A path that's gone exits 0, so niwa
-# removes it; no koto, or a koto whose `session needed --help` fails, exits 2,
+# removes it; gone means its nearest existing ancestor is a directory the
+# process can search, so a path under an unsearchable parent goes on to koto
+# instead; no koto, or a koto whose `session needed --help` fails, exits 2,
 # so niwa keeps it; otherwise koto's own exit status decides.
 before=$(cat <<'EOF'
-[ -n "$NIWA_REMOVE_PATH" ] && [ ! -e "$NIWA_REMOVE_PATH" ] && [ ! -L "$NIWA_REMOVE_PATH" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; exec koto session needed "$NIWA_REMOVE_PATH"
+p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; exec koto session needed "$NIWA_REMOVE_PATH"
 EOF
 )
 printf '%s' "$before" >"$work/expected-before"
