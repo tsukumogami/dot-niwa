@@ -50,6 +50,10 @@ Hook tests live outside `.niwa/`, because niwa installs every `.sh` under
 `bash tests/session-config.test.sh` checks the `[session]` tables: it compares
 the on-reap and before-remove commands, shell text inside TOML, with the
 expected text byte for byte, then runs them against stubs.
+`bash tests/config-load.test.sh [path-to-niwa]` asks niwa itself to load
+`.niwa/workspace.toml`, since `niwa dispatch` reads the file from main at every
+launch and a file niwa refuses stops every dispatch even when it is valid TOML.
+CI runs it against the niwa release pinned in `.github/workflows/test-hooks.yml`.
 
 ### Repo-level context
 

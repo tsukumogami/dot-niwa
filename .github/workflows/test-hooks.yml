@@ -25,6 +25,16 @@ on:
 permissions:
   contents: read
 
+# The niwa release the niwa-flags and config-load jobs run. The binary's
+# sha256 is pinned here, not read from the release's checksums.txt, so a
+# replaced asset fails the job. Bump NIWA_VERSION and NIWA_SHA256 together,
+# to a release no newer than the one the workspace's hosts run: config-load
+# should refuse what the hosts' niwa refuses. workspace.toml's dispatch
+# profiles need 0.45.0 or later, and niwa checks their names from 0.44.0.
+env:
+  NIWA_VERSION: v0.48.2
+  NIWA_SHA256: dec2e6996f76ef480118b4023aaf1a68d45bb26b71f8d2fe37754d96eed9ad47
+
 jobs:
   gate-online:
     strategy:
@@ -63,15 +73,10 @@ jobs:
         run: bash tests/env-print-guard.test.sh
 
   # gate-online's flag walk reads niwa's --no-progress as taking no value.
-  # The hook's own table can't see niwa's flag types, so this asks a pinned
-  # niwa release. The binary's sha256 is pinned here, not read from the
-  # release's checksums.txt, so a replaced asset fails the job. Bump
-  # NIWA_VERSION and NIWA_SHA256 together.
+  # The hook's own table can't see niwa's flag types, so this asks the pinned
+  # niwa release (NIWA_VERSION above).
   niwa-flags:
     runs-on: ubuntu-latest
-    env:
-      NIWA_VERSION: v0.40.0
-      NIWA_SHA256: 34cb8fd88892acaff4b37ca6d33a3a9ccdee16c8de75b0932e106a1893b98a1d
     steps:
       - uses: actions/checkout@v4
       - name: Download pinned niwa
@@ -83,6 +88,24 @@ jobs:
           chmod +x "$RUNNER_TEMP/niwa-bin/niwa"
       - name: Run niwa flag pin
         run: bash tests/niwa-flags.test.sh "$RUNNER_TEMP/niwa-bin/niwa"
+
+  # niwa dispatch reads workspace.toml from main at every launch, so a file
+  # niwa refuses stops every dispatch once it merges, even when it is valid
+  # TOML. This asks the pinned niwa to load the file, and checks that it
+  # still refuses the two mistakes that reached main before.
+  config-load:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download pinned niwa
+        run: |
+          mkdir -p "$RUNNER_TEMP/niwa-bin"
+          curl -fsSL -o "$RUNNER_TEMP/niwa-bin/niwa" \
+            "https://github.com/tsukumogami/niwa/releases/download/${NIWA_VERSION}/niwa-linux-amd64"
+          echo "${NIWA_SHA256}  $RUNNER_TEMP/niwa-bin/niwa" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/niwa-bin/niwa"
+      - name: Load workspace.toml with niwa
+        run: bash tests/config-load.test.sh "$RUNNER_TEMP/niwa-bin/niwa"
 
   # The on-reap and before-remove commands are shell text inside TOML: this
   # parses them and checks each byte for byte, then runs them under each OS's
