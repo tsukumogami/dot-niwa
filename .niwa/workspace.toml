@@ -172,7 +172,12 @@ timeout = "20s"
 # Three guards come first. A path that no longer exists holds nothing to keep,
 # so the first exits 0 and niwa removes it; koto would answer 2 for it, so a
 # staged review whose instance is already gone would be kept on every pass.
-# The other two exit 2, so niwa keeps the path, when koto isn't on PATH or
+# It walks up from the path to the nearest ancestor that exists, and counts
+# the path as gone only when that ancestor is a directory this process can
+# search. A path under a parent it can't search fails -e and -L just as a gone
+# one does, so the guard doesn't exit for it: koto is asked, and the host sees
+# koto's answer, or the 2 below when there's no working koto, never a removal
+# decided by the guard. The other two exit 2, so niwa keeps the path, when koto isn't on PATH or
 # `koto session needed --help` fails (a koto without the verb, or one broken
 # for any other reason). A host without a working koto removes nothing until
 # koto is installed or fixed. `exec` makes koto's exit status the command's,
@@ -186,7 +191,7 @@ timeout = "20s"
 # TOML literal string checked byte for byte by tests/session-config.test.sh.
 # Needs niwa 0.40.0 and koto 0.27.0.
 [session.before_remove]
-command = '''[ -n "$NIWA_REMOVE_PATH" ] && [ ! -e "$NIWA_REMOVE_PATH" ] && [ ! -L "$NIWA_REMOVE_PATH" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; exec koto session needed "$NIWA_REMOVE_PATH"'''
+command = '''p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; exec koto session needed "$NIWA_REMOVE_PATH"'''
 timeout = "10s"
 env = ["KOTO_HOME"]
 
