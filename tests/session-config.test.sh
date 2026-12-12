@@ -292,6 +292,41 @@ else
     bad "gone path: rc=$rc log=[$(cat "$work/needed.log")] out=[$(cat "$work/out")]"
 fi
 
+rc=$(run_before "$needkoto" "$work/ws/gone-parent/gone/inst" 1 "needed")
+if [ "$rc" = 0 ] && [ ! -s "$work/out" ] && [ ! -s "$work/needed.log" ]; then
+    ok "a path whose parents are gone too: exits 0 quietly without asking koto"
+else
+    bad "gone parents: rc=$rc log=[$(cat "$work/needed.log")] out=[$(cat "$work/out")]"
+fi
+
+# A path that exists under a parent the process can't search: -e and -L are
+# both false for it, as for a gone path, but it isn't gone. Skipped as root,
+# who can search any directory.
+if [ "$(id -u)" != 0 ]; then
+    mkdir -p "$work/ws/locked/inst"
+    chmod 000 "$work/ws/locked"
+    rc=$(run_before "$needkoto" "$work/ws/locked/inst" 1 "needed")
+    chmod 755 "$work/ws/locked"
+    if [ "$rc" != 0 ] && [ -d "$work/ws/locked/inst" ] \
+        && [ "$(sed -n 2p "$work/needed.log")" = "[session][needed][$work/ws/locked/inst]" ]; then
+        ok "a path under an unsearchable parent isn't taken as gone: koto is asked, and its 1 keeps the path"
+    else
+        bad "unsearchable parent: wanted a non-zero exit so niwa keeps the path: rc=$rc log=[$(cat "$work/needed.log")]"
+    fi
+
+    mkdir -p "$work/ws/locked2/inst"
+    chmod 000 "$work/ws/locked2"
+    rc=$(run_before "$base" "$work/ws/locked2/inst" 0 "not needed")
+    chmod 755 "$work/ws/locked2"
+    if [ "$rc" = 2 ] && [ -d "$work/ws/locked2/inst" ]; then
+        ok "a path under an unsearchable parent with no koto: exits 2, so niwa keeps the path"
+    else
+        bad "unsearchable parent, no koto: wanted exit 2 so niwa keeps the path: rc=$rc"
+    fi
+else
+    ok "unsearchable parent cases skipped: running as root"
+fi
+
 ln -s "$work/ws/gone" "$work/ws/dangling"
 rc=$(run_before "$needkoto" "$work/ws/dangling" 1 "needed")
 if [ "$rc" = 1 ] && [ "$(sed -n 2p "$work/needed.log")" = "[session][needed][$work/ws/dangling]" ]; then
