@@ -53,7 +53,9 @@ expected text byte for byte, then runs them against stubs.
 `bash tests/config-load.test.sh [path-to-niwa]` asks niwa itself to load
 `.niwa/workspace.toml`, since `niwa dispatch` reads the file from main at every
 launch and a file niwa refuses stops every dispatch even when it is valid TOML.
-CI runs it against the niwa release pinned in `.github/workflows/test-hooks.yml`.
+CI runs it against the latest niwa release, which
+`.github/scripts/download-latest-niwa.sh` resolves at job time and checks
+against that release's `checksums.txt`.
 
 ### Repo-level context
 
