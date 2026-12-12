@@ -75,7 +75,7 @@ jobs:
         run: bash .github/scripts/download-latest-niwa.sh "$RUNNER_TEMP/niwa-bin"
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Run niwa flag pin
+      - name: Check niwa's --no-progress flag type
         run: bash tests/niwa-flags.test.sh "$RUNNER_TEMP/niwa-bin/niwa"
 
   # niwa dispatch reads workspace.toml from main at every launch, so a file

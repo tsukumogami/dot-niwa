@@ -6,8 +6,12 @@
 # one place that decides which niwa CI runs. It tracks the latest release on
 # purpose: CI applies niwa's newest rules, and there is no version to bump.
 # A hard-coded sha256 can't follow a moving release, so the binary is checked
-# against the checksums.txt published with the same release. The resolved
-# version is printed to the job log.
+# against the checksums.txt published with the same release. That catches a
+# corrupt or partial download and a swapped asset, but not a release whose
+# binary and checksums.txt were both replaced; the old pinned sha256 did. The
+# old pin also kept CI no newer than the hosts' niwa; tracking the latest
+# release drops that on purpose, so a rule a newer niwa adds fails CI before
+# the hosts upgrade. The resolved version is printed to the job log.
 #
 # The latest release is read with `gh release view`, which needs GH_TOKEN
 # (the job's github.token) in the environment.
