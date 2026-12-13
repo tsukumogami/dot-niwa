@@ -156,9 +156,16 @@ drop_account_connectors = true
 # The value is a TOML literal string, so the shell text is exactly what niwa
 # runs, with nothing escaped; tests/session-config.test.sh checks it byte for
 # byte. Needs niwa 0.36.0.
+#
+# niwa runs the command with PATH, HOME, NIWA_REAP_KEY, NIWA_SESSION_ID and the
+# names in env only. koto keeps its sessions under $HOME/.koto unless KOTO_HOME
+# moves that root, so KOTO_HOME is passed when it's set, as for before_remove
+# below. Without it, a host that set KOTO_HOME would have the anchor close look
+# in an empty default store and close nothing.
 [session.on_reap]
 command = '''[ -n "$NIWA_REAP_KEY" ] && command -v koto >/dev/null 2>&1 && koto session anchor close --help >/dev/null 2>&1 && koto session anchor close --key="$NIWA_REAP_KEY" --harness-session="$NIWA_SESSION_ID"; v=$(ls "$HOME/.claude/plugins/cache/shirabe/shirabe" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1); s="$HOME/.claude/plugins/cache/shirabe/shirabe/$v/skills/coordinate/scripts/unit-removed.sh"; [ -n "$v" ] && [ -O "$s" ] && [ -x "$s" ] && "$s" record >/dev/null 2>&1 || true'''
 timeout = "20s"
+env = ["KOTO_HOME"]
 
 # Asked before niwa removes an instance or a worktree: by the reap that starts
 # `niwa dispatch`, its backstop, `niwa watch`'s discard of a staged review, the
