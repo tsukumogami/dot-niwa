@@ -45,7 +45,8 @@ extensions/          Shirabe extension files (distributed via [files])
 ```
 
 Hook tests live outside `.niwa/`, because niwa installs every `.sh` under
-`hooks/<event>/` as a hook. Run the gate hook's case table with
+`hooks/<event>/` as a hook. The gate hook is a shim over `niwa gate hook`;
+run its case table, which uses a stub niwa, with
 `bash tests/gate-online.test.sh`; CI runs it on Linux and macOS.
 `bash tests/session-config.test.sh` checks the `[session]` tables: it compares
 the on-reap and before-remove commands, shell text inside TOML, with the

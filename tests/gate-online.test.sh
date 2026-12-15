@@ -116,7 +116,7 @@ cat >"$log.stdin"
 doc() { printf '{"schema":"niwa.gate/v1","verdict":"%s","reason":"%s","operations":[]}\n' "$1" "$2"; }
 case "${STUB:-none}" in
     none) doc none "" ;;
-    ask) doc ask 'holds none; needs "cut-release" (release-create)' ;;
+    ask) doc ask 'holds none; needs cut-release (release-create)' ;;
     deny) doc deny "holds none; needs merge-pr (pr-merge)" ;;
     unknown) echo 'Error: unknown command "gate" for "niwa"' >&2; exit 1 ;;
     exit1) doc none ""; exit 1 ;;
@@ -206,7 +206,7 @@ for hook in "$HOOK_PLAIN" "$HOOK_PLAIN_REPO" "$HOOK_DISP"; do
     expect_none "niwa none relayed ($hook)"
 
     run "$hook" "$(payload 'gh release create v1')" NIWA_BIN="$STUB_NIWA" STUB=ask
-    if [ "$rc" -eq 0 ] && [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput | [.hookEventName, .permissionDecision, .permissionDecisionReason] | join("|")' 2>/dev/null)" = 'PreToolUse|ask|holds none; needs "cut-release" (release-create)' ]; then
+    if [ "$rc" -eq 0 ] && [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput | [.hookEventName, .permissionDecision, .permissionDecisionReason] | join("|")' 2>/dev/null)" = 'PreToolUse|ask|holds none; needs cut-release (release-create)' ]; then
         ok
     else
         bad "niwa ask relayed as the ask document ($hook)" "out: $out"
