@@ -34,10 +34,13 @@
 # with the hook kills it 4.7 seconds in, and killed, the verdict is deny.
 # Its output and exit status are passed on as they are. That code takes
 # no fixes and no new patterns; it runs only when niwa can't answer and the
-# session isn't dispatched.
+# session isn't dispatched. Its comments describe the gate as it stood then:
+# workspace.toml no longer promotes its exemption variable, and its grant
+# lookup never reaches niwa.
 #
 # Settings run this file with no argument; only the shim passes the fallback
-# argument. Tests: tests/gate-online.test.sh at the repository root.
+# argument. Tests: tests/gate-online.test.sh and, for the fallback,
+# tests/gate-online-pre-shim.test.sh at the repository root.
 # Design: niwa docs/designs/DESIGN-gates-honour-grant.md, Decision 3.
 
 if [ "${1-}" != --gate-online-fallback ]; then
