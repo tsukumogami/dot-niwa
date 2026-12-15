@@ -1,0 +1,12 @@
+{
+  "schema": "shirabe-verification-map/v1",
+  "commands": {
+    "gate-online": {"run": ["bash", "tests/gate-online.test.sh"], "timeout_secs": 600},
+    "env-print-guard": {"run": ["bash", "tests/env-print-guard.test.sh"], "timeout_secs": 600},
+    "session-config": {"run": ["bash", "tests/session-config.test.sh"], "timeout_secs": 600},
+    "niwa-flags": {"run": ["bash", "-c", "bash tests/niwa-flags.test.sh \"$(command -v niwa)\""], "timeout_secs": 600},
+    "config-load": {"run": ["bash", "-c", "bash tests/config-load.test.sh \"$(command -v niwa)\""], "timeout_secs": 600}
+  },
+  "entries": [],
+  "default": ["gate-online", "env-print-guard", "session-config", "niwa-flags", "config-load"]
+}
