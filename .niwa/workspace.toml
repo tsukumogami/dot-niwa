@@ -153,19 +153,31 @@ drop_account_connectors = true
 # key, no koto, or a koto without `koto session anchor close`. The second
 # records the removal through the newest installed shirabe's coordinate skill,
 # when that script exists and belongs to this user, and never fails the reap.
-# The value is a TOML literal string, so the shell text is exactly what niwa
-# runs, with nothing escaped; tests/session-config.test.sh checks it byte for
-# byte. Needs niwa 0.36.0.
+# The command then exits with the anchor close's status: koto's own output,
+# its error object with the `code` included, passes through, a line on stderr
+# names the status, and a refusal reaches niwa instead of being swallowed. A
+# skipped close counts as 0. The value is a TOML literal string, so the shell
+# text is exactly what niwa runs, with nothing escaped;
+# tests/session-config.test.sh checks it byte for byte. Needs niwa 0.36.0.
 #
 # niwa runs the command with PATH, HOME, NIWA_REAP_KEY, NIWA_SESSION_ID and the
-# names in env only. koto keeps its sessions under $HOME/.koto unless KOTO_HOME
-# moves that root, so KOTO_HOME is passed when it's set, as for before_remove
-# below. Without it, a host that set KOTO_HOME would have the anchor close look
-# in an empty default store and close nothing.
+# names in env only, each passed only when it's set. The anchor close is a
+# write, so it must reach the store the session lives in: koto keeps its
+# sessions under $HOME/.koto unless KOTO_HOME moves that root, and on a cloud
+# workspace the KOTO_SESSION_* settings name the backend, bucket and
+# endpoint. Without them the koto started here resolves the local store and
+# closes nothing, or the wrong thing. niwa refuses a credential-shaped name in
+# these lists (one ending _KEY or starting AWS_), so the store's access key
+# pair isn't among them. The list matches before_remove's below. The command
+# never prints a variable's value.
 [session.on_reap]
-command = '''[ -n "$NIWA_REAP_KEY" ] && command -v koto >/dev/null 2>&1 && koto session anchor close --help >/dev/null 2>&1 && koto session anchor close --key="$NIWA_REAP_KEY" --harness-session="$NIWA_SESSION_ID"; v=$(ls "$HOME/.claude/plugins/cache/shirabe/shirabe" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1); s="$HOME/.claude/plugins/cache/shirabe/shirabe/$v/skills/coordinate/scripts/unit-removed.sh"; [ -n "$v" ] && [ -O "$s" ] && [ -x "$s" ] && "$s" record >/dev/null 2>&1 || true'''
+command = '''r=0; if [ -n "$NIWA_REAP_KEY" ] && command -v koto >/dev/null 2>&1 && koto session anchor close --help >/dev/null 2>&1; then koto session anchor close --key="$NIWA_REAP_KEY" --harness-session="$NIWA_SESSION_ID" || r=$?; fi; [ "$r" -eq 0 ] || echo "on_reap: koto session anchor close exited $r" >&2; v=$(ls "$HOME/.claude/plugins/cache/shirabe/shirabe" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1); s="$HOME/.claude/plugins/cache/shirabe/shirabe/$v/skills/coordinate/scripts/unit-removed.sh"; [ -n "$v" ] && [ -O "$s" ] && [ -x "$s" ] && "$s" record >/dev/null 2>&1 || true; exit "$r"'''
 timeout = "20s"
-env = ["KOTO_HOME"]
+env = ["KOTO_HOME",
+       "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET",
+       "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION",
+       "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS",
+       "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"]
 
 # Asked before niwa removes an instance or a worktree: by the reap that starts
 # `niwa dispatch`, its backstop, `niwa watch`'s discard of a staged review, the
@@ -191,16 +203,21 @@ env = ["KOTO_HOME"]
 # and puts koto in the process niwa kills on a timeout. koto answers from local
 # files well inside the 10s, which is also niwa's default.
 #
-# niwa runs the command with PATH, HOME and the names in env only. koto keeps
-# its sessions under $HOME/.koto under either backend, unless KOTO_HOME moves
-# that root, so KOTO_HOME is passed when it's set. Without it, a host that set
-# KOTO_HOME would have koto read an empty store and answer 0. The value is a
+# niwa runs the command with PATH, HOME and the names in env only, each passed
+# only when it's set. koto keeps its sessions under $HOME/.koto under either
+# backend, unless KOTO_HOME moves that root, and on a cloud workspace the
+# KOTO_SESSION_* settings say which store the session lives in. Without them koto would answer from the wrong store, and niwa
+# removes the path on that answer. The list matches on_reap's above. The value is a
 # TOML literal string checked byte for byte by tests/session-config.test.sh.
 # Needs niwa 0.40.0 and koto 0.27.0.
 [session.before_remove]
 command = '''p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; exec koto session needed "$NIWA_REMOVE_PATH"'''
 timeout = "10s"
-env = ["KOTO_HOME"]
+env = ["KOTO_HOME",
+       "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET",
+       "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION",
+       "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS",
+       "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"]
 
 # --- Environment ---
 

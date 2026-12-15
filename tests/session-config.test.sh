@@ -11,9 +11,9 @@
 # NIWA_REMOVE_PATH, NIWA_REMOVE_STEP and NIWA_SESSION_IDS for before_remove),
 # plus each name the table's env list declares, when it's set, against stubs in
 # a scratch HOME: no koto or shirabe installed on the host is ever reached.
-# Both env lists carry koto's session store settings and credentials, so the
-# store cases check that koto sees each one unchanged, that none of their
-# values reaches the hook's output, and that on_reap returns koto's failure.
+# Both env lists carry koto's session store settings, so the store cases
+# check that koto sees each one unchanged, that no credential value reaches a
+# hook's output, and that on_reap returns koto's failure.
 #
 # Usage: tests/session-config.test.sh [path-to-workspace.toml]
 #
@@ -40,13 +40,16 @@ bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The names both env lists declare: koto's home and session store settings,
-# and the AWS credential pair koto falls back to. Any of them in the caller's
-# environment would reach the commands through the env lists; only the cases
-# that set them should pass them.
-store_names="KOTO_HOME KOTO_SESSION_BACKEND KOTO_SESSION_CLOUD_BUCKET KOTO_SESSION_CLOUD_ENDPOINT KOTO_SESSION_CLOUD_REGION KOTO_SESSION_CLOUD_PATH_STYLE KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS KOTO_SESSION_CLOUD_ACCESS_KEY KOTO_SESSION_CLOUD_SECRET_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY"
+# The names both env lists declare: koto's home and its session store
+# settings. Any of them in the caller's environment would reach the commands
+# through the env lists; only the cases that set them should pass them.
+store_names="KOTO_HOME KOTO_SESSION_BACKEND KOTO_SESSION_CLOUD_BUCKET KOTO_SESSION_CLOUD_ENDPOINT KOTO_SESSION_CLOUD_REGION KOTO_SESSION_CLOUD_PATH_STYLE KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"
+# The store's credential variables. niwa refuses a credential-shaped name in
+# these env lists, so neither list declares them; the cases still set them to
+# a marker value and check that the marker never reaches a hook's output.
+cred_names="KOTO_SESSION_CLOUD_ACCESS_KEY KOTO_SESSION_CLOUD_SECRET_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY"
 # shellcheck disable=SC2086
-unset $store_names
+unset $store_names $cred_names
 
 # The expected command, as three steps joined by "; ". The first closes the
 # anchor and keeps koto's exit status in r, saying so on stderr when it isn't
@@ -127,7 +130,7 @@ else
 fi
 
 shape=$(cat "$work/shape.json")
-want='{"before_remove_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS", "KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"], "before_remove_keys": ["command", "env", "timeout"], "before_remove_timeout": "10s", "default_dispatch_profile": "worker-lean", "dispatch_env": {"passthrough": ["KOTO_DISPATCHER_ANCHOR"], "unset": ["KOTO_ANCHOR"]}, "dispatch_profiles": {"coordinator": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "EnterWorktree", "Skill"]}, "coordinator-window": {"auto_compact_window": 280000}, "worker": {"auto_compact_window": 280000}, "worker-lean": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "ScheduleWakeup", "mcp__claude-in-chrome"]}}, "on_reap_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS", "KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"], "on_reap_keys": ["command", "env", "timeout"], "session_keys": ["before_remove", "default_dispatch_profile", "dispatch_env", "dispatch_profiles", "on_reap"], "timeout": "20s"}'
+want='{"before_remove_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "before_remove_keys": ["command", "env", "timeout"], "before_remove_timeout": "10s", "default_dispatch_profile": "worker-lean", "dispatch_env": {"passthrough": ["KOTO_DISPATCHER_ANCHOR"], "unset": ["KOTO_ANCHOR"]}, "dispatch_profiles": {"coordinator": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "EnterWorktree", "Skill"]}, "coordinator-window": {"auto_compact_window": 280000}, "worker": {"auto_compact_window": 280000}, "worker-lean": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "ScheduleWakeup", "mcp__claude-in-chrome"]}}, "on_reap_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "on_reap_keys": ["command", "env", "timeout"], "session_keys": ["before_remove", "default_dispatch_profile", "dispatch_env", "dispatch_profiles", "on_reap"], "timeout": "20s"}'
 if [ "$shape" = "$want" ]; then
     ok "timeouts, dispatch_env lists, dispatch profiles, the default profile and [session] keys are exactly as declared"
 else
@@ -277,12 +280,12 @@ store_stub() {
     if [ -n "$3" ]; then printf '%s\n' "$3"; fi >"$work/stub.out"
 }
 
-# export_store <prefix>: exports every store name with a value of its own,
-# with a space and shell metacharacters in it so a value that's re-split or
-# expanded on the way shows.
+# export_store <prefix>: exports every store and credential name with a value
+# of its own, with a space and shell metacharacters in it so a value that's
+# re-split or expanded on the way shows.
 export_store() {
     local n
-    for n in $store_names; do
+    for n in $store_names $cred_names; do
         export "$n=$1 $n \$x *"
     done
 }
