@@ -30,8 +30,9 @@
 # the shim runs it as `bash "$0" --gate-online-fallback` with the payload on
 # stdin, NIWA_BIN unset and niwa hidden from its `command -v` by an exported
 # function, so its own grant lookup fails at once and it takes its no-niwa
-# path. It gets what is left of the hook's 5 seconds; killed, the verdict is
-# deny. Its output and exit status are passed on as they are. That code takes
+# path. It gets what is left of the hook's 5 seconds: a deadline started
+# with the hook kills it 4.7 seconds in, and killed, the verdict is deny.
+# Its output and exit status are passed on as they are. That code takes
 # no fixes and no new patterns; it runs only when niwa can't answer and the
 # session isn't dispatched.
 #
@@ -42,11 +43,13 @@
 if [ "${1-}" != --gate-online-fallback ]; then
     gate_done=0
     gate_tmp=
+    gate_deadline=
 
     # gate_end STATUS: the verdict is out; clean up and exit.
     gate_end() {
         gate_done=1
         trap - ERR EXIT
+        if [ -n "$gate_deadline" ]; then kill "$gate_deadline" 2>/dev/null || :; fi
         if [ -n "$gate_tmp" ]; then rm -rf "$gate_tmp"; fi
         exit "$1"
     }
@@ -91,14 +94,15 @@ if [ "${1-}" != --gate-online-fallback ]; then
             kill -KILL "$pid" 2>/dev/null || :
         ) </dev/null >/dev/null 2>&1 &
         watcher=$!
-        wait "$pid" || rc=$?
+        # The braces keep bash's job notice for a killed child off stderr.
+        { wait "$pid"; } 2>/dev/null || rc=$?
         kill "$watcher" 2>/dev/null || :
         return "$rc"
     }
 
     # gate_fail: niwa gave no usable answer, or the shim failed.
     gate_fail() {
-        local bound rc=0
+        local fb rc=0
         trap - ERR
         if gate_dispatched; then
             gate_deny "niwa gate gave no answer, and the session is dispatched"
@@ -106,17 +110,18 @@ if [ "${1-}" != --gate-online-fallback ]; then
         if [ -z "$gate_tmp" ] || [ ! -f "$gate_tmp/payload" ]; then
             gate_deny "the hook could not read the payload"
         fi
-        # What is left of the 5-second hook. SECONDS counts whole seconds,
-        # so less than SECONDS + 1 have passed: a bound of 3.8 seconds less
-        # SECONDS ends the hook within 4.8 (0.8 after niwa's 3-second kill).
-        if [ "$SECONDS" -ge 4 ]; then
-            gate_deny "no time left for the gate's fallback"
-        fi
-        bound=$((3 - SECONDS)).8
         niwa() { return 127; }
         export -f niwa
-        gate_run "$bound" "$gate_tmp/fb.out" "$gate_tmp/fb.err" \
-            env -u NIWA_BIN "$BASH" "$0" --gate-online-fallback || rc=$?
+        env -u NIWA_BIN "$BASH" "$0" --gate-online-fallback \
+            <"$gate_tmp/payload" >"$gate_tmp/fb.out" 2>"$gate_tmp/fb.err" &
+        fb=$!
+        # The pid goes down before the deadline's mark is read; the deadline
+        # writes its mark before it reads the pid. Whichever runs second
+        # sees the other, so a fallback started late is still killed.
+        printf '%s\n' "$fb" >"$gate_tmp/fallback.pid"
+        if [ -e "$gate_tmp/deadline" ]; then kill -KILL "$fb" 2>/dev/null || :; fi
+        { wait "$fb"; } 2>/dev/null || rc=$?
+        rm -f "$gate_tmp/fallback.pid"
         if [ "$rc" -ge 124 ]; then
             gate_deny "the gate's fallback ran out of time"
         fi
@@ -134,7 +139,29 @@ if [ "${1-}" != --gate-online-fallback ]; then
     trap gate_fail ERR
     trap gate_on_exit EXIT
 
+    # set -E runs the ERR trap inside a command substitution too, where its
+    # gate_fail would answer from the subshell. Each substitution below ends
+    # in its own `|| exit` so a failure inside it only sets its status, and
+    # the `|| gate_fail` after it acts in this shell.
     gate_tmp=$(mktemp -d "${TMPDIR:-/tmp}/gate-online.XXXXXX" || exit 1) || gate_fail
+
+    # The hook's deadline: 4.7 seconds after the hook starts it kills the
+    # fallback, if one is running, so the hook ends inside Claude Code's 5
+    # seconds. It's a timer rather than a clock reading because bash 3.2 has
+    # no sub-second clock, and SECONDS counts whole seconds, so it can read 4
+    # a moment after niwa's 3-second kill.
+    (
+        trap - ERR EXIT
+        trap 'kill "$s" 2>/dev/null; exit 0' TERM
+        sleep 4.7 &
+        s=$!
+        wait "$s"
+        : >"$gate_tmp/deadline"
+        p=$(cat "$gate_tmp/fallback.pid" 2>/dev/null) || exit 0
+        kill -KILL "$p" 2>/dev/null
+        exit 0
+    ) </dev/null >/dev/null 2>&1 &
+    gate_deadline=$!
     cat >"$gate_tmp/payload"
 
     gate_niwa=

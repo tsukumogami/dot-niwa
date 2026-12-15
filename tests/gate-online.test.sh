@@ -315,6 +315,33 @@ err: $err"
     expect_deny "$name: an Edit payload in an instance holding .niwa/authority.json"
 done
 
+# A hanging niwa started just before a wall-clock second ends: niwa's
+# 3-second kill then lands past a second boundary, where bash's whole-second
+# SECONDS already reads 4 although only about 3 seconds have passed. The
+# undispatched session still gets the pinned gate's verdict, with nothing
+# else on stderr (no job notice for the killed niwa).
+late_in_second() {
+    perl -MTime::HiRes=time,sleep -e \
+        '$f = time - int(time); sleep($f < 0.97 ? 0.97 - $f : 1.97 - $f)'
+}
+p=$(payload 'gh pr merge 12')
+run "$PINNED" "$p"
+want_out=$out want_rc=$rc want_err=$err
+for stub in sleep stop; do
+    for i in 1 2 3; do
+        late_in_second
+        run "$HOOK_PLAIN" "$p" NIWA_BIN="$STUB_NIWA" STUB=$stub
+        if [ "$rc" = "$want_rc" ] && [ "$out" = "$want_out" ] && [ "$err" = "$want_err" ]; then
+            ok
+        else
+            bad "$stub, started late in a second (run $i): neither marker gets the pre-shim gate's verdict" "want exit $want_rc: $want_out
+got exit $rc: $out
+err: $err"
+        fi
+        [ "$secs" -lt 5 ] && ok || bad "$stub, started late in a second (run $i): took ${secs}s"
+    done
+done
+
 # A hanging niwa is killed at the shim's 3-second bound.
 for stub in sleep stop; do
     run "$HOOK_PLAIN" "$(payload 'gh pr merge 12')" NIWA_BIN="$STUB_NIWA" STUB=$stub
@@ -388,8 +415,8 @@ expect_deny "an exempt-named instance: a dispatched session lacking merge-pr get
 
 # ------------------------------------------------------------------ timing
 
-# The shim alone against a stub that answers at once. Hard bound only; the
-# median is printed for the record.
+# The shim alone against a stub that answers at once: at most 2 of 11 runs
+# may take a whole second or more.
 times=()
 for i in 1 2 3 4 5 6 7 8 9 10 11; do
     run "$HOOK_PLAIN" "$(payload 'git status')" NIWA_BIN="$STUB_NIWA" STUB=none
