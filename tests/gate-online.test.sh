@@ -31,6 +31,14 @@
 #   - the exemption env var no longer lifting a merge for a dispatched
 #     session whose niwa fails.
 #
+# niwa ships no reference shim to compare this one against (proposed in
+# tsukumogami/niwa#995). The stub stands in for niwa's side of the contract
+# the shim follows, from niwa's gate design: the PreToolUse payload in on
+# stdin and `gate hook -C <hook dir>` in argv; exactly one niwa.gate/v1
+# document out, verdict none, ask or deny, with a string reason and no
+# failure field, exit 0; niwa killed at 3 seconds and the hook done within 5.
+# The stub's modes are the ways niwa can break that contract.
+#
 # Usage: tests/gate-online.test.sh
 # Exit status: 0 when every row passes, 1 otherwise.
 

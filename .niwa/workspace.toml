@@ -25,6 +25,10 @@ visibility = "public"
 # gate-online hook asks on every call, decides merges, closes and releases for
 # a dispatched session by its grant and the [gate] table below; without
 # cut-release a release is denied, as a merge is without merge-pr.
+# The ceiling and the coordinator role keep cut-release by the owner's
+# decision: niwa's gates PRD (R18) asks for a ceiling of merge-pr and
+# close-issue only, and that requirement is superseded here, so the release
+# mappings in [gate.operations] below resolve to a grantable authority.
 # `level` is left to niwa's default. Needs niwa 0.36.0; older versions warn and ignore it.
 [authority]
 ceiling = ["merge-pr", "close-issue", "cut-release"]
