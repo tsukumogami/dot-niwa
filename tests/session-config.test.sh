@@ -11,6 +11,9 @@
 # NIWA_REMOVE_PATH, NIWA_REMOVE_STEP and NIWA_SESSION_IDS for before_remove),
 # plus each name the table's env list declares, when it's set, against stubs in
 # a scratch HOME: no koto or shirabe installed on the host is ever reached.
+# Both env lists carry koto's session store settings, so the store cases
+# check that koto sees each one unchanged, that no credential value reaches a
+# hook's output, and that on_reap returns koto's failure.
 #
 # Usage: tests/session-config.test.sh [path-to-workspace.toml]
 #
@@ -37,21 +40,32 @@ bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# A KOTO_HOME from the caller's environment would reach the commands through
-# the env lists; only the cases that set it should pass one.
-unset KOTO_HOME
+# The names both env lists declare: koto's home and its session store
+# settings. Any of them in the caller's environment would reach the commands
+# through the env lists; only the cases that set them should pass them.
+store_names="KOTO_HOME KOTO_SESSION_BACKEND KOTO_SESSION_CLOUD_BUCKET KOTO_SESSION_CLOUD_ENDPOINT KOTO_SESSION_CLOUD_REGION KOTO_SESSION_CLOUD_PATH_STYLE KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"
+# The store's credential variables. niwa refuses a credential-shaped name in
+# these env lists, so neither list declares them; the cases still set them to
+# a marker value and check that the marker never reaches a hook's output.
+cred_names="KOTO_SESSION_CLOUD_ACCESS_KEY KOTO_SESSION_CLOUD_SECRET_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY"
+# shellcheck disable=SC2086
+unset $store_names $cred_names
 
-# The expected command, as two steps joined by "; ". Quoted heredocs, so
+# The expected command, as three steps joined by "; ". The first closes the
+# anchor and keeps koto's exit status in r, saying so on stderr when it isn't
+# 0; the guards that skip koto leave r at 0. The second records the removal
+# and never fails. The third exits with koto's status. Quoted heredocs, so
 # nothing here is expanded or unescaped.
 step1=$(cat <<'EOF'
-[ -n "$NIWA_REAP_KEY" ] && command -v koto >/dev/null 2>&1 && koto session anchor close --help >/dev/null 2>&1 && koto session anchor close --key="$NIWA_REAP_KEY" --harness-session="$NIWA_SESSION_ID"
+r=0; if [ -n "$NIWA_REAP_KEY" ] && command -v koto >/dev/null 2>&1 && koto session anchor close --help >/dev/null 2>&1; then koto session anchor close --key="$NIWA_REAP_KEY" --harness-session="$NIWA_SESSION_ID" || r=$?; fi; [ "$r" -eq 0 ] || echo "on_reap: koto session anchor close exited $r" >&2
 EOF
 )
 step2=$(cat <<'EOF'
 v=$(ls "$HOME/.claude/plugins/cache/shirabe/shirabe" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1); s="$HOME/.claude/plugins/cache/shirabe/shirabe/$v/skills/coordinate/scripts/unit-removed.sh"; [ -n "$v" ] && [ -O "$s" ] && [ -x "$s" ] && "$s" record >/dev/null 2>&1 || true
 EOF
 )
-printf '%s; %s' "$step1" "$step2" >"$work/expected"
+step3='exit "$r"'
+printf '%s; %s; %s' "$step1" "$step2" "$step3" >"$work/expected"
 
 # The expected before-remove command. A path that's gone exits 0, so niwa
 # removes it; gone means its nearest existing ancestor is a directory the
@@ -116,7 +130,7 @@ else
 fi
 
 shape=$(cat "$work/shape.json")
-want='{"before_remove_env": ["KOTO_HOME"], "before_remove_keys": ["command", "env", "timeout"], "before_remove_timeout": "10s", "default_dispatch_profile": "worker-lean", "dispatch_env": {"passthrough": ["KOTO_DISPATCHER_ANCHOR"], "unset": ["KOTO_ANCHOR"]}, "dispatch_profiles": {"coordinator": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "EnterWorktree", "Skill"]}, "coordinator-window": {"auto_compact_window": 280000}, "worker": {"auto_compact_window": 280000}, "worker-lean": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "ScheduleWakeup", "mcp__claude-in-chrome"]}}, "on_reap_env": ["KOTO_HOME"], "on_reap_keys": ["command", "env", "timeout"], "session_keys": ["before_remove", "default_dispatch_profile", "dispatch_env", "dispatch_profiles", "on_reap"], "timeout": "20s"}'
+want='{"before_remove_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "before_remove_keys": ["command", "env", "timeout"], "before_remove_timeout": "10s", "default_dispatch_profile": "worker-lean", "dispatch_env": {"passthrough": ["KOTO_DISPATCHER_ANCHOR"], "unset": ["KOTO_ANCHOR"]}, "dispatch_profiles": {"coordinator": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "EnterWorktree", "Skill"]}, "coordinator-window": {"auto_compact_window": 280000}, "worker": {"auto_compact_window": 280000}, "worker-lean": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "ScheduleWakeup", "mcp__claude-in-chrome"]}}, "on_reap_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "on_reap_keys": ["command", "env", "timeout"], "session_keys": ["before_remove", "default_dispatch_profile", "dispatch_env", "dispatch_profiles", "on_reap"], "timeout": "20s"}'
 if [ "$shape" = "$want" ]; then
     ok "timeouts, dispatch_env lists, dispatch profiles, the default profile and [session] keys are exactly as declared"
 else
@@ -223,6 +237,147 @@ if [ "$rc" = 0 ] && [ ! -s "$work/out" ] && [ ! -s "$work/removed.log" ]; then
     ok "no shirabe installed: exits 0 quietly"
 else
     bad "no shirabe installed: rc=$rc out=[$(cat "$work/out")]"
+fi
+
+# --- The session store settings ---
+
+# A koto stub that logs its arguments to store-args.log and, for each name in
+# store_names, NAME=value (or NAME=unset) to store-env.log. --help exits with
+# the status in $work/help.rc; any other call prints $work/stub.out and exits
+# with the status in $work/stub.rc. The stub never prints a variable's value.
+storekoto=$work/store-koto
+mkdir -p "$storekoto"
+cp -P "$base"/* "$storekoto"/
+cat >"$storekoto/koto" <<EOF
+#!$(command -v sh)
+for a in "\$@"; do printf '[%s]' "\$a"; done >>"$work/store-args.log"
+echo >>"$work/store-args.log"
+for n in $store_names; do
+    if v=\$($(command -v printenv) "\$n"); then printf '%s=%s\n' "\$n" "\$v"; else printf '%s=unset\n' "\$n"; fi
+done >>"$work/store-env.log"
+case " \$* " in *" --help "*) exit "\$($(command -v cat) "$work/help.rc")" ;; esac
+$(command -v cat) "$work/stub.out"
+exit "\$($(command -v cat) "$work/stub.rc")"
+EOF
+chmod +x "$storekoto/koto"
+
+# run_before_env <PATH> <remove-path>: the before-remove command under sh -c
+# with niwa's fixed environment for the gate and the names before_remove's
+# env list declares. Prints the exit status.
+run_before_env() {
+    declared "$work/env-before"
+    env -i PATH="$1" HOME="$home" NIWA_REMOVE_PATH="$2" NIWA_REMOVE_STEP=reap \
+        NIWA_SESSION_IDS="sess-1 sess-2" ${passed[@]+"${passed[@]}"} \
+        "$base/sh" -c "$(cat "$work/command-before")" >"$work/out" 2>&1
+    echo "$?"
+}
+
+# store_stub <help-rc> <rc> <out>: what the store stub answers. An empty
+# <out> prints nothing.
+store_stub() {
+    : >"$work/store-args.log"; : >"$work/store-env.log"
+    echo "$1" >"$work/help.rc"; echo "$2" >"$work/stub.rc"
+    if [ -n "$3" ]; then printf '%s\n' "$3"; fi >"$work/stub.out"
+}
+
+# export_store <prefix>: exports every store and credential name with a value
+# of its own, with a space and shell metacharacters in it so a value that's
+# re-split or expanded on the way shows.
+export_store() {
+    local n
+    for n in $store_names $cred_names; do
+        export "$n=$1 $n \$x *"
+    done
+}
+
+# expected_env <prefix|unset>: the store-env.log block one koto call writes.
+expected_env() {
+    local n
+    for n in $store_names; do
+        if [ "$1" = unset ]; then echo "$n=unset"; else echo "$n=$1 $n \$x *"; fi
+    done
+}
+
+# Every name reaches the koto each hook starts, unchanged, on each call it
+# makes (the --help probe and the command itself).
+store_stub 0 0 ""
+rc=$(export_store v1; run "$storekoto" "$home" key-1)
+want_env=$(expected_env v1; expected_env v1)
+if [ "$rc" = 0 ] && [ "$(cat "$work/store-env.log")" = "$want_env" ]; then
+    ok "store settings set: on_reap passes every one, and koto sees each unchanged"
+else
+    bad "on_reap doesn't pass the store settings unchanged: rc=$rc seen=[$(cat "$work/store-env.log")]"
+fi
+
+store_stub 0 0 "not needed"
+rc=$(export_store v1; run_before_env "$storekoto" "$work")
+if [ "$rc" = 0 ] && [ "$(cat "$work/store-env.log")" = "$want_env" ]; then
+    ok "store settings set: before_remove passes every one, and koto sees each unchanged"
+else
+    bad "before_remove doesn't pass the store settings unchanged: rc=$rc seen=[$(cat "$work/store-env.log")]"
+fi
+
+# A koto refusal from the anchor close reaches niwa: the hook exits non-zero
+# with koto's error object in its output, and the removal is still recorded.
+# The run has marker values in the credential variables, and none of them may
+# appear in what the hook prints.
+refusal='{"error":"the store this process resolved is not the session'"'"'s","command":"session anchor close","code":"store_mismatch"}'
+store_stub 0 3 "$refusal"
+rc=$(export_store SECRET-MARKER-5d1c; run "$storekoto" "$home" key-1)
+if [ "$rc" != 0 ] && grep -q '"code":"store_mismatch"' "$work/out" \
+    && [ "$(cat "$work/removed.log")" = "0.10.0 record" ]; then
+    ok "anchor close exits 3: on_reap exits $rc with koto's code in its output, and still records the removal"
+else
+    bad "on_reap swallowed koto's failure, so koto's exit status never reaches niwa: rc=$rc removed=[$(cat "$work/removed.log")] out=[$(cat "$work/out")]"
+fi
+if ! grep -q SECRET-MARKER-5d1c "$work/out"; then
+    ok "on_reap's output carries no credential value"
+else
+    bad "on_reap's output carries a credential value"
+fi
+
+store_stub 0 1 "needed: session v1 is running"
+rc=$(export_store SECRET-MARKER-5d1c; run_before_env "$storekoto" "$work")
+if [ "$rc" = 1 ] && ! grep -q SECRET-MARKER-5d1c "$work/out"; then
+    ok "before_remove's output carries no credential value"
+else
+    bad "before_remove: rc=$rc, or its output carries a credential value"
+fi
+
+# Nothing exported: the same koto command lines as before, nothing extra in
+# koto's environment, and the same exit statuses.
+store_stub 0 0 ""
+rc=$(run "$storekoto" "$home" key-1)
+if [ "$rc" = 0 ] && [ ! -s "$work/out" ] \
+    && [ "$(cat "$work/store-args.log")" = "[session][anchor][close][--help]
+[session][anchor][close][--key=key-1][--harness-session=sess-1]" ] \
+    && [ "$(cat "$work/store-env.log")" = "$(expected_env unset; expected_env unset)" ]; then
+    ok "store settings unset: on_reap runs the same koto command line with none of them"
+else
+    bad "store settings unset: rc=$rc args=[$(cat "$work/store-args.log")] env=[$(cat "$work/store-env.log")]"
+fi
+
+for want in 0 1 2; do
+    store_stub 0 "$want" "koto's line"
+    rc=$(run_before_env "$storekoto" "$work")
+    if [ "$rc" = "$want" ] && [ "$(cat "$work/store-args.log")" = "[session][needed][--help]
+[session][needed][$work]" ] \
+        && [ "$(cat "$work/store-env.log")" = "$(expected_env unset; expected_env unset)" ]; then
+        ok "store settings unset: before_remove runs the same koto command line and returns koto's $want"
+    else
+        bad "store settings unset, koto $want: rc=$rc args=[$(cat "$work/store-args.log")] env=[$(cat "$work/store-env.log")]"
+    fi
+done
+
+# A koto without `session anchor close`: on_reap skips it and still exits 0.
+store_stub 2 0 ""
+rc=$(run "$storekoto" "$home" key-1)
+if [ "$rc" = 0 ] && [ ! -s "$work/out" ] \
+    && [ "$(cat "$work/store-args.log")" = "[session][anchor][close][--help]" ] \
+    && [ "$(cat "$work/removed.log")" = "0.10.0 record" ]; then
+    ok "koto without the anchor close verb: on_reap exits 0 quietly and records the removal"
+else
+    bad "koto without the verb: rc=$rc args=[$(cat "$work/store-args.log")] out=[$(cat "$work/out")]"
 fi
 
 chmod -x "$cache/0.10.0/skills/coordinate/scripts/unit-removed.sh"
