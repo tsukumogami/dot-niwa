@@ -2,5 +2,8 @@
 *.local*
 .env
 
-# Claude Code local config
-.claude/
+# Claude Code local config, except the shared shirabe verification map
+.claude/*
+!.claude/shirabe-extensions/
+.claude/shirabe-extensions/*
+!.claude/shirabe-extensions/verification-map.json
