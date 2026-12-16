@@ -278,6 +278,13 @@ env = ["KOTO_HOME",
 # and puts koto in the process niwa kills on a timeout. koto answers from local
 # files well inside the 10s, which is also niwa's default.
 #
+# niwa sets NIWA_REMOVE_SESSIONS_ENDED to 1 when it found that every session
+# the unit held has ended and no process is left in it. Only then does the
+# command pass `--owner-ended`, which lets koto answer not-needed for a run
+# that stopped partway because its owner is gone. Any other value, an empty
+# one or a missing one (a niwa from before the variable) asks koto exactly as
+# before. A koto from before the flag refuses it, so the path is kept.
+#
 # niwa runs the command with PATH, HOME and the names in env only, each passed
 # only when it's set. koto keeps its sessions under $HOME/.koto under either
 # backend, unless KOTO_HOME moves that root, and on a cloud workspace the
@@ -285,9 +292,10 @@ env = ["KOTO_HOME",
 # koto would answer from the wrong store, and niwa removes the path on that
 # answer. The list matches on_reap's above. The value is a TOML literal string
 # checked byte for byte by tests/session-config.test.sh.
-# Needs niwa 0.40.0 and koto 0.27.0.
+# Needs niwa 0.40.0 and koto 0.27.0; the owner-ended answer needs koto 0.52.0
+# and a niwa that sets NIWA_REMOVE_SESSIONS_ENDED.
 [session.before_remove]
-command = '''p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; exec koto session needed "$NIWA_REMOVE_PATH"'''
+command = '''p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; if [ "${NIWA_REMOVE_SESSIONS_ENDED-}" = 1 ]; then set -- --owner-ended; else set --; fi; exec koto session needed "$@" "$NIWA_REMOVE_PATH"'''
 timeout = "10s"
 env = ["KOTO_HOME",
        "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET",
