@@ -12,6 +12,9 @@ ok   control: without --owner-ended, koto says the instance is needed (exit 1)
 ok   reap removes the instance and its mapping: "Reaped 1 orphaned ephemeral instance(s)"
      run after:  e2e-run work running start>work
 ok   koto still lists the run, running in work, with its steps start>work
+ok   before_remove ran the real koto: session needed --owner-ended <instance>, after the --help probe
+     log after:  complete=true start@time work@time
+ok   koto returns the run's log after the removal: complete, start then work, each with its time
 ok   koto status still answers for the run: e2e-run work terminal=false
 
 # Case 2: the session still running: refused, naming the session
@@ -44,10 +47,10 @@ ok   before_remove's PATH is niwa's with the in-root entry dropped and the scrat
      $ niwa reap (exit 0)
      | niwa: kept case4-44444444-444: reason from before_remove: "For more information, try '--help'."
      | niwa: reaped 0 units, trimmed 0 build trees, kept 0; 0 stopped units not retired, 0 B; 0 kept-set entries due; 0 units not reached (niwa list)
-ok   reap keeps it: "niwa: kept case4-44444444-444: reason from before_remove: \"For more information, try '--help'.\""
-ok   the koto was asked with --owner-ended and refused it (exit 2)
+ok   the koto was asked with --owner-ended and refused it with exit 2
+ok   reap keeps it on the refusal: "niwa: kept case4-44444444-444: reason from before_remove: ...", instance on disk
      run: e2e-run work running start>work
 
 ok   the koto planted inside each workspace root never ran
 
-14 passed, 0 failed
+16 passed, 0 failed

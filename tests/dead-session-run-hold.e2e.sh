@@ -10,13 +10,18 @@
 # unchanged (the first check compares the command byte for byte). Every niwa
 # and koto call runs under env -i with HOME, CLAUDE_CONFIG_DIR, KOTO_HOME,
 # TMPDIR and the XDG directories inside the scratch directory, and from a
-# working directory inside it; run_niwa refuses to start one otherwise. The
-# scratch directory is removed on exit.
+# working directory inside it; run_in refuses to start one otherwise. The
+# scratch directory (named dsrh-e2e.XXXXXX) is removed on exit, and cleanup
+# refuses any other directory.
 #
 # The cases:
 #   1   every mapped session ended, koto run in the instance still running:
-#       `niwa reap` removes the instance, and koto still lists the run and
-#       its steps, and `koto status` still answers for it.
+#       `niwa reap` removes the instance; the koto before_remove ran was
+#       the real one, called with --owner-ended and the instance path; koto
+#       still lists the run, reads its log back (`koto session list --steps`,
+#       koto 0.52.0's read of a run's event log: every state entered, with
+#       its time, and whether the whole log was read) and `koto status`
+#       still answers for it.
 #   2   the session still running (a live process Claude Code lists for it):
 #       `niwa destroy <instance>` refuses naming the session, and a reap
 #       leaves the instance on disk.
@@ -25,14 +30,16 @@
 #   3b  every mapped session ended, a koto slower than before_remove's
 #       timeout: the reap keeps the instance with the timeout as the reason.
 #   4   every mapped session ended, a koto with `session needed` but without
-#       --owner-ended: the reap keeps the instance with clap's refusal.
+#       --owner-ended: the stub refuses the flag with exit 2, as clap does,
+#       and the reap keeps the instance with its last line as the reason.
 #
 # What is real and what is a double:
 #   real:   the niwa binary, for init, the SessionStart hook provisioning,
 #           reap and destroy; the koto binary for every koto run (made with
 #           `koto init --from-stdin` and advanced with `koto next` from inside
 #           the instance, so koto anchors it there) and for the gate in cases
-#           1, 2 and 3a; the before_remove command text; the process in case 2
+#           1, 2 and 3a (in case 1 behind a wrapper that logs its argv and
+#           execs it); the before_remove command text; the process in case 2
 #           (a real sleep with its working directory in the instance).
 #   double: Claude Code. As niwa's functional tests do, the session is a job
 #           entry at $CLAUDE_CONFIG_DIR/jobs/<id>/state.json plus a
@@ -66,8 +73,8 @@
 #
 # Exit status: 0 when every check passes, 1 otherwise.
 #
-# Requires: python3 3.11 or later (tomllib), jq, lsof on /usr/sbin or
-# /usr/bin. Takes about 15 seconds; case 3b waits out the 10s timeout.
+# Requires: python3 3.11 or later (tomllib), jq, mktemp, sleep, and lsof
+# in /usr/sbin or /usr/bin (niwa's reap lists processes with it). Takes about 15 seconds; case 3b waits out the 10s timeout.
 
 set -uo pipefail
 
@@ -84,9 +91,17 @@ for b in "$niwa_bin" "$koto_bin"; do
         exit 1
     fi
 done
-for t in python3 jq; do
+for t in python3 jq mktemp sleep; do
     command -v "$t" >/dev/null 2>&1 || { echo "missing tool: $t" >&2; exit 1; }
 done
+if ! python3 -I -c 'import tomllib' 2>/dev/null; then
+    echo "python3 has no tomllib; 3.11 or later is needed" >&2
+    exit 1
+fi
+if [ ! -x /usr/sbin/lsof ] && [ ! -x /usr/bin/lsof ]; then
+    echo "lsof not found in /usr/sbin or /usr/bin; niwa's reap keeps every unit without it" >&2
+    exit 1
+fi
 
 pass=0
 fail=0
@@ -98,11 +113,30 @@ ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 
 # The scratch directory, symlinks resolved, since niwa prints resolved paths.
-S=$(cd "$(mktemp -d)" && pwd -P)
+# The trap is set only once it is known to be a directory mktemp made here.
+prefix=dsrh-e2e.
+made=$(mktemp -d "${TMPDIR:-/tmp}/${prefix}XXXXXX") || made=
+if [ -z "$made" ] || [ ! -d "$made" ]; then
+    echo "could not make a scratch directory" >&2
+    exit 1
+fi
+S=$(cd "$made" && pwd -P) || S=
+case "$S" in
+    /*/"$prefix"??????) ;;
+    *) echo "scratch directory path is not one this script made: [$S]" >&2; exit 1 ;;
+esac
+if [ ! -d "$S" ]; then
+    echo "scratch directory is not a directory: $S" >&2
+    exit 1
+fi
 sleepers=()
 cleanup() {
     local p
     for p in ${sleepers[@]+"${sleepers[@]}"}; do kill "$p" 2>/dev/null; done
+    case "$(basename -- "$S")" in
+        "$prefix"??????) ;;
+        *) echo "cleanup refused: [$S] is not a scratch directory" >&2; return ;;
+    esac
     chmod -R u+rwx "$S" 2>/dev/null
     rm -rf "$S"
 }
@@ -138,8 +172,8 @@ run_in() {
         PATH="$path" "$@")
 }
 
-echo "niwa: $(env -i HOME="$home" "$niwa_bin" version 2>&1 | head -n 1)"
-echo "koto: $(env -i HOME="$home" KOTO_HOME="$S/koto-version" "$koto_bin" version 2>&1 | head -n 1)"
+echo "niwa: $(run_in "$S" "$S/koto-version" /usr/bin:/bin "$niwa_bin" version 2>&1 | head -n 1)"
+echo "koto: $(run_in "$S" "$S/koto-version" /usr/bin:/bin "$koto_bin" version 2>&1 | head -n 1)"
 echo
 
 # --- The command under test ---
@@ -167,6 +201,17 @@ fi
 realbin=$S/bin-koto-real
 mkdir -p "$realbin"
 ln -s "$koto_bin" "$realbin/koto"
+
+# The real koto behind a wrapper that logs each call's arguments, one line
+# per call, and then runs it with the same arguments, for case 1.
+loggedbin=$S/bin-koto-logged
+mkdir -p "$loggedbin"
+cat >"$loggedbin/koto" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$S/real-args"
+exec "$koto_bin" "\$@"
+EOF
+chmod +x "$loggedbin/koto"
 
 # Claude Code's CLI, as niwa's functional tests fake it.
 cbin=$S/bin-claude
@@ -220,6 +265,7 @@ printf '%s\n' "\$*" >>"$S/old-args"
 [ "\$*" = "session needed --help" ] && exit 0
 for a in "\$@"; do
   if [ "\$a" = --owner-ended ]; then
+    printf 'refused %s with exit 2\n' "\$a" >>"$S/old-exit"
     printf "error: unexpected argument '--owner-ended' found\n\n  tip: to pass '--owner-ended' as a value, use '-- --owner-ended'\n\nUsage: koto session needed <PATH>\n\nFor more information, try '--help'.\n" >&2
     exit 2
   fi
@@ -348,7 +394,7 @@ fi
 
 echo
 echo "# Case 1: every session ended, koto run stopped partway: removed"
-if setup case1 11111111-1111-4111-8111-111111111111 "$realbin"; then
+if setup case1 11111111-1111-4111-8111-111111111111 "$loggedbin"; then
     echo "     run before: $(run_state)"
     run_in "$S" "$kh" "$realbin:/usr/bin:/bin" koto session needed "$inst" >"$S/needed" 2>/dev/null
     rc=$?
@@ -372,6 +418,24 @@ if setup case1 11111111-1111-4111-8111-111111111111 "$realbin"; then
         ok "koto still lists the run, running in work, with its steps start>work"
     else
         bad "koto's list after the removal: [$after]"
+    fi
+    if [ "$(cat "$S/real-args" 2>/dev/null)" = "session needed --help
+session needed --owner-ended $inst" ]; then
+        ok "before_remove ran the real koto: session needed --owner-ended <instance>, after the --help probe"
+    else
+        bad "the real koto's calls from before_remove: [$(scrub <"$S/real-args" 2>/dev/null)]"
+    fi
+    # The run's log read back: koto 0.52.0 has no verb that prints a run's
+    # raw events; `session list --steps` reads the whole log and returns
+    # each state entered with its time, and whether the read was complete.
+    log=$(run_in "$S" "$kh" "$realbin:/usr/bin:/bin" koto session list --steps --execution-dir "$inst" 2>/dev/null \
+        | jq -r '.sessions[] | select(.id == "e2e-run") | .steps
+            | "complete=\(.complete) " + ([.entries[] | "\(.state)@" + (if (.entered_at | type) == "string" and (.entered_at | length) > 0 then "time" else "none" end)] | join(" "))')
+    echo "     log after:  $log"
+    if [ "$log" = "complete=true start@time work@time" ]; then
+        ok "koto returns the run's log after the removal: complete, start then work, each with its time"
+    else
+        bad "koto's log after the removal: [$log]"
     fi
     st=$(run_in "$S" "$kh" "$realbin:/usr/bin:/bin" koto status e2e-run 2>/dev/null \
         | jq -r '"\(.name) \(.current_state) terminal=\(.is_terminal)"')
@@ -404,8 +468,13 @@ if setup case2 22222222-2222-4222-8222-222222222222 "$realbin"; then
     else
         bad "destroy with the session running: exit $rc, on disk: $([ -d "$inst" ] && echo yes || echo no)"
     fi
+    # A reap leaves a live session's unit out without a word (pass_act.go:
+    # a session that reads live is left alone silently), so destroy's line
+    # above carries the proof that niwa names the session; the reap only
+    # shows the instance and mapping stay.
     niwa_do reap
-    if [ -d "$inst" ] && [ -e "$ws/.niwa/sessions/$sid.json" ] && grep -q '^niwa: reaped 0 units, ' "$S/out"; then
+    if [ -d "$inst" ] && [ -e "$ws/.niwa/sessions/$sid.json" ] && grep -q '^niwa: reaped 0 units, ' "$S/out" \
+        && ! grep -q '^niwa: kept ' "$S/out"; then
         ok "reap leaves the instance of a live session alone: \"reaped 0 units\", instance and mapping on disk"
     else
         bad "reap with the session running: on disk: $([ -d "$inst" ] && echo yes || echo no)"
@@ -422,7 +491,8 @@ if setup case3a 3a3a3a3a-3a3a-43a3-83a3-3a3a3a3a3a3a "$realbin"; then
     chmod 000 "$kh/sessions"
     niwa_do reap
     line=$(grep -F "niwa: kept $name: reason from before_remove: " "$S/out" | head -n 1)
-    if [ -n "$line" ] && printf '%s' "$line" | grep -qiF "sessions directory" && [ -d "$inst" ] \
+    if printf '%s' "$line" | grep -qF "reason from before_remove: \"can't decide: the sessions directory can't be listed: " \
+        && printf '%s' "$line" | grep -qF "Permission denied" && [ -d "$inst" ] \
         && [ -e "$ws/.niwa/sessions/$sid.json" ]; then
         ok "reap keeps it on koto's unreadable-store line: $(printf '%s' "$line" | scrub)"
     else
@@ -467,17 +537,18 @@ echo "# Case 4: every session ended, koto without --owner-ended: kept"
 if setup case4 44444444-4444-4444-8444-444444444444 "$oldbin"; then
     end_session
     niwa_do reap
-    if has "niwa: kept $name: reason from before_remove: \"For more information, try '--help'.\"" \
+    if [ "$(cat "$S/old-args" 2>/dev/null)" = "session needed --help
+session needed --owner-ended $inst" ] \
+        && [ "$(cat "$S/old-exit" 2>/dev/null)" = "refused --owner-ended with exit 2" ]; then
+        ok "the koto was asked with --owner-ended and refused it with exit 2"
+    else
+        bad "the old koto's calls: [$(scrub <"$S/old-args" 2>/dev/null)] refusal: [$(cat "$S/old-exit" 2>/dev/null)]"
+    fi
+    if grep -q "^niwa: kept $name: reason from before_remove: " "$S/out" \
         && [ -d "$inst" ] && [ -e "$ws/.niwa/sessions/$sid.json" ]; then
-        ok "reap keeps it: \"niwa: kept $name: reason from before_remove: \\\"For more information, try '--help'.\\\"\""
+        ok "reap keeps it on the refusal: \"niwa: kept $name: reason from before_remove: ...\", instance on disk"
     else
         bad "reap with a koto without --owner-ended: on disk: $([ -d "$inst" ] && echo yes || echo no)"
-    fi
-    if [ "$(cat "$S/old-args" 2>/dev/null)" = "session needed --help
-session needed --owner-ended $inst" ]; then
-        ok "the koto was asked with --owner-ended and refused it (exit 2)"
-    else
-        bad "the old koto's calls: [$(scrub <"$S/old-args" 2>/dev/null)]"
     fi
     echo "     run: $(run_state)"
 else
