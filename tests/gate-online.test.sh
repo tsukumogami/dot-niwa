@@ -412,6 +412,15 @@ expect_deny "an exempt-named instance: gh pr merge 12 denied with .niwa/authorit
 run "$HOOK_DISP" "$(payload 'gh pr merge 12')" NIWA_BIN="$STUB_NIWA" STUB=deny \
     GATE_MERGE_EXEMPT_INSTANCE=disp
 expect_deny "an exempt-named instance: a dispatched session lacking merge-pr gets niwa's deny"
+# Nor does it lift anything on the fallback: the pre-shim gate still reads
+# the var, so the shim clears it before running that gate. An undispatched
+# session whose niwa fails, in the instance the var names, is denied the
+# merge, as the pre-shim gate denies it with the var unset.
+run "$HOOK_PLAIN" "$(payload 'gh pr merge 12')" NIWA_BIN="$STUB_NIWA" STUB=exit1 \
+    GATE_MERGE_EXEMPT_INSTANCE=plain
+expect_denied_any "an exempt-named instance: the fallback denies an undispatched gh pr merge 12 with the var set"
+run "$HOOK_PLAIN" "$(payload 'gh pr merge 12')" GATE_MERGE_EXEMPT_INSTANCE=plain
+expect_denied_any "an exempt-named instance: the fallback denies an undispatched gh pr merge 12 with the var set and no niwa"
 
 # ------------------------------------------------------------------ timing
 

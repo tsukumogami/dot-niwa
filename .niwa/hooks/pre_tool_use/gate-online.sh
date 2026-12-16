@@ -28,9 +28,10 @@
 # $0 isn't absolute. Any other session gets the verdict of the gate as it was
 # before this shim, which this file carries unchanged below the marker line:
 # the shim runs it as `bash "$0" --gate-online-fallback` with the payload on
-# stdin, NIWA_BIN unset and niwa hidden from its `command -v` by an exported
-# function, so its own grant lookup fails at once and it takes its no-niwa
-# path. It gets what is left of the hook's 5 seconds: a deadline started
+# stdin, NIWA_BIN and GATE_MERGE_EXEMPT_INSTANCE unset and niwa hidden from
+# its `command -v` by an exported function, so its own grant lookup fails at
+# once and it takes its no-niwa path, and its exemption names no instance.
+# It gets what is left of the hook's 5 seconds: a deadline started
 # with the hook kills it 4.7 seconds in, and killed, the verdict is deny.
 # Its output and exit status are passed on as they are. That code takes
 # no fixes and no new patterns; it runs only when niwa can't answer and the
@@ -115,7 +116,10 @@ if [ "${1-}" != --gate-online-fallback ]; then
         fi
         niwa() { return 127; }
         export -f niwa
-        env -u NIWA_BIN "$BASH" "$0" --gate-online-fallback \
+        # The pre-shim gate still honours GATE_MERGE_EXEMPT_INSTANCE; the
+        # exemption is niwa's machine key now, so the var is cleared here.
+        env -u NIWA_BIN -u GATE_MERGE_EXEMPT_INSTANCE \
+            "$BASH" "$0" --gate-online-fallback \
             <"$gate_tmp/payload" >"$gate_tmp/fb.out" 2>"$gate_tmp/fb.err" &
         fb=$!
         # The pid goes down before the deadline's mark is read; the deadline
