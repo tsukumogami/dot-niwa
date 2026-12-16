@@ -1,9 +1,11 @@
 name: Test hooks
 
 # Runs the case table for the pre-tool gate hook: each row feeds the hook the
-# JSON a PreToolUse event carries and checks the decision it prints. Runs on
-# Linux and macOS because the hook's scanner is awk, and the two ship different
-# awk implementations (mawk or gawk on Ubuntu, the BSD awk on macOS).
+# JSON a PreToolUse event carries, with a stub niwa and no niwa or koto on
+# PATH, and checks the decision it prints. Runs on Linux and macOS: the hook's
+# fallback, run when niwa can't answer, is the earlier awk scanner, and the two
+# ship different awk implementations (mawk or gawk on Ubuntu, the BSD awk on
+# macOS).
 #
 # Except on a draft pull request, which runs only the Linux legs: hosted macOS
 # runners are a small pool shared with release runs across the organization,
@@ -42,6 +44,8 @@ jobs:
           awk --version 2>&1 | head -1
       - name: Run gate-online case table
         run: bash tests/gate-online.test.sh
+      - name: Run the pre-shim gate's case table (the hook's fallback)
+        run: bash tests/gate-online-pre-shim.test.sh
 
   # The env-print-guard hook carries a copy of gate-online's awk scanner, so
   # it runs on the same two awks.

@@ -1,4 +1,214 @@
 #!/bin/bash
+# gate-online: the workspace's PreToolUse gate, a shim over `niwa gate hook`.
+#
+# niwa decides. This script pipes the PreToolUse payload to
+#
+#     niwa gate hook -C <this script's directory>
+#
+# and enforces the one niwa.gate/v1 document niwa prints: verdict none prints
+# nothing (Claude Code's own permissions decide), ask prints the ask
+# document with niwa's reason, deny exits 2 with the reason on stderr, which
+# blocks under bypassPermissions too. The shim never emits allow. The
+# instance comes from where this copy is installed, never from the payload.
+# The rules, the [gate] table in .niwa/workspace.toml and the verdict table
+# are niwa's: see niwa's docs/guides/gate-policy.md.
+#
+# niwa is NIWA_BIN when that is an absolute path to an executable file, else
+# `command -v niwa` when that prints an absolute path. Its answer counts only
+# when niwa exits 0 within 3 seconds (it is killed then) and prints exactly
+# one JSON object whose schema is niwa.gate/v1, whose verdict is none, ask or
+# deny, whose reason is a string and which carries no failure field. A
+# failure document (niwa's own deny with `failure` set) is a failure.
+#
+# Every other outcome, this script's own errors included (the ERR and EXIT
+# traps), is a failure. On a failure a dispatched session is denied: one
+# whose NIWA_DISPATCH_MODE is non-empty, or whose instance holds
+# .niwa/authority.json (any directory from this script's up to the nearest
+# one holding .niwa/instance.json), or whose instance can't be told because
+# $0 isn't absolute. Any other session gets the verdict of the gate as it was
+# before this shim, which this file carries unchanged below the marker line:
+# the shim runs it as `bash "$0" --gate-online-fallback` with the payload on
+# stdin, NIWA_BIN and GATE_MERGE_EXEMPT_INSTANCE unset and niwa hidden from
+# its `command -v` by an exported function, so its own grant lookup fails at
+# once and it takes its no-niwa path, and its exemption names no instance.
+# It gets what is left of the hook's 5 seconds: a deadline started
+# with the hook kills it 4.7 seconds in, and killed, the verdict is deny.
+# Its output and exit status are passed on as they are. That code takes
+# no fixes and no new patterns; it runs only when niwa can't answer and the
+# session isn't dispatched. Its comments describe the gate as it stood then:
+# workspace.toml no longer promotes its exemption variable, and its grant
+# lookup never reaches niwa.
+#
+# Settings run this file with no argument; only the shim passes the fallback
+# argument. Tests: tests/gate-online.test.sh and, for the fallback,
+# tests/gate-online-pre-shim.test.sh at the repository root.
+# Design: niwa docs/designs/DESIGN-gates-honour-grant.md, Decision 3.
+
+if [ "${1-}" != --gate-online-fallback ]; then
+    gate_done=0
+    gate_tmp=
+    gate_deadline=
+
+    # gate_end STATUS: the verdict is out; clean up and exit.
+    gate_end() {
+        gate_done=1
+        trap - ERR EXIT
+        if [ -n "$gate_deadline" ]; then kill "$gate_deadline" 2>/dev/null || :; fi
+        if [ -n "$gate_tmp" ]; then rm -rf "$gate_tmp"; fi
+        exit "$1"
+    }
+
+    gate_deny() {
+        printf 'Blocked by gate-online hook: %s\n' "$1" >&2
+        gate_end 2
+    }
+
+    # gate_dispatched: whether the session carries a dispatch marker. A $0
+    # that isn't absolute can't name the instance, so it counts as one.
+    gate_dispatched() {
+        local d
+        if [ -n "${NIWA_DISPATCH_MODE-}" ]; then return 0; fi
+        d=${0%/*}
+        case "$d" in /*) ;; *) return 0 ;; esac
+        while :; do
+            if [ -e "$d/.niwa/authority.json" ] || [ -L "$d/.niwa/authority.json" ]; then return 0; fi
+            if [ -e "$d/.niwa/instance.json" ] || [ -z "$d" ]; then return 1; fi
+            d=${d%/*}
+        done
+    }
+
+    # gate_run SECS OUT ERR COMMAND...: runs COMMAND with the payload on
+    # stdin, its output in OUT and ERR, killed with KILL after SECS seconds.
+    # Returns its exit status (128+9 when killed).
+    gate_run() {
+        local secs=$1 out=$2 err=$3 pid watcher rc=0
+        shift 3
+        if command -v timeout >/dev/null 2>&1; then
+            timeout -s KILL "$secs" "$@" <"$gate_tmp/payload" >"$out" 2>"$err" || rc=$?
+            return "$rc"
+        fi
+        "$@" <"$gate_tmp/payload" >"$out" 2>"$err" &
+        pid=$!
+        (
+            trap - ERR EXIT
+            trap 'kill "$s" 2>/dev/null; exit 0' TERM
+            sleep "$secs" &
+            s=$!
+            wait "$s"
+            kill -KILL "$pid" 2>/dev/null || :
+        ) </dev/null >/dev/null 2>&1 &
+        watcher=$!
+        # The braces keep bash's job notice for a killed child off stderr.
+        { wait "$pid"; } 2>/dev/null || rc=$?
+        kill "$watcher" 2>/dev/null || :
+        return "$rc"
+    }
+
+    # gate_fail: niwa gave no usable answer, or the shim failed.
+    gate_fail() {
+        local fb rc=0
+        trap - ERR
+        if gate_dispatched; then
+            gate_deny "niwa gate gave no answer, and the session is dispatched"
+        fi
+        if [ -z "$gate_tmp" ] || [ ! -f "$gate_tmp/payload" ]; then
+            gate_deny "the hook could not read the payload"
+        fi
+        niwa() { return 127; }
+        export -f niwa
+        # The pre-shim gate still honours GATE_MERGE_EXEMPT_INSTANCE; the
+        # exemption is niwa's machine key now, so the var is cleared here.
+        env -u NIWA_BIN -u GATE_MERGE_EXEMPT_INSTANCE \
+            "$BASH" "$0" --gate-online-fallback \
+            <"$gate_tmp/payload" >"$gate_tmp/fb.out" 2>"$gate_tmp/fb.err" &
+        fb=$!
+        # The pid goes down before the deadline's mark is read; the deadline
+        # writes its mark before it reads the pid. Whichever runs second
+        # sees the other, so a fallback started late is still killed.
+        printf '%s\n' "$fb" >"$gate_tmp/fallback.pid"
+        if [ -e "$gate_tmp/deadline" ]; then kill -KILL "$fb" 2>/dev/null || :; fi
+        { wait "$fb"; } 2>/dev/null || rc=$?
+        rm -f "$gate_tmp/fallback.pid"
+        if [ "$rc" -ge 124 ]; then
+            gate_deny "the gate's fallback ran out of time"
+        fi
+        cat "$gate_tmp/fb.out"
+        cat "$gate_tmp/fb.err" >&2
+        gate_end "$rc"
+    }
+
+    gate_on_exit() {
+        if [ "$gate_done" = 1 ]; then return; fi
+        gate_fail
+    }
+
+    set -E
+    trap gate_fail ERR
+    trap gate_on_exit EXIT
+
+    # set -E runs the ERR trap inside a command substitution too, where its
+    # gate_fail would answer from the subshell. Each substitution below ends
+    # in its own `|| exit` so a failure inside it only sets its status, and
+    # the `|| gate_fail` after it acts in this shell.
+    gate_tmp=$(mktemp -d "${TMPDIR:-/tmp}/gate-online.XXXXXX" || exit 1) || gate_fail
+
+    # The hook's deadline: 4.7 seconds after the hook starts it kills the
+    # fallback, if one is running, so the hook ends inside Claude Code's 5
+    # seconds. It's a timer rather than a clock reading because bash 3.2 has
+    # no sub-second clock, and SECONDS counts whole seconds, so it can read 4
+    # a moment after niwa's 3-second kill.
+    (
+        trap - ERR EXIT
+        trap 'kill "$s" 2>/dev/null; exit 0' TERM
+        sleep 4.7 &
+        s=$!
+        wait "$s"
+        : >"$gate_tmp/deadline"
+        p=$(cat "$gate_tmp/fallback.pid" 2>/dev/null) || exit 0
+        kill -KILL "$p" 2>/dev/null
+        exit 0
+    ) </dev/null >/dev/null 2>&1 &
+    gate_deadline=$!
+    cat >"$gate_tmp/payload"
+
+    gate_niwa=
+    case "${NIWA_BIN-}" in
+        /*) if [ -f "$NIWA_BIN" ] && [ -x "$NIWA_BIN" ]; then gate_niwa=$NIWA_BIN; fi ;;
+    esac
+    if [ -z "$gate_niwa" ]; then
+        gate_niwa=$(command -v niwa 2>/dev/null || exit 0)
+        case "$gate_niwa" in /*) ;; *) gate_fail ;; esac
+    fi
+    case "$0" in /*) ;; *) gate_fail ;; esac
+
+    gate_rc=0
+    gate_run 3 "$gate_tmp/answer" /dev/null "$gate_niwa" gate hook -C "${0%/*}" || gate_rc=$?
+    if [ "$gate_rc" -ne 0 ]; then gate_fail; fi
+
+    # One line with the verdict, then the deny reason or the ask document.
+    gate_out=$(jq -r -s '
+        if length == 1 and (.[0] | type) == "object" then .[0] else error("count") end
+        | if .schema == "niwa.gate/v1" and (has("failure") | not)
+             and (.reason | type) == "string"
+             and (.verdict == "none" or .verdict == "ask" or .verdict == "deny")
+          then . else error("document") end
+        | .verdict,
+          if .verdict == "ask" then
+              {hookSpecificOutput: {hookEventName: "PreToolUse",
+                permissionDecision: "ask", permissionDecisionReason: .reason}} | tojson
+          else .reason | gsub("[\r\n]"; " ") end
+    ' "$gate_tmp/answer" 2>/dev/null || exit 1) || gate_fail
+    gate_verdict=${gate_out%%$'\n'*}
+    gate_text=
+    case "$gate_out" in *$'\n'*) gate_text=${gate_out#*$'\n'} ;; esac
+    case "$gate_verdict" in
+        none) gate_end 0 ;;
+        ask) printf '%s\n' "$gate_text"; gate_end 0 ;;
+        deny) gate_deny "$gate_text" ;;
+    esac
+    gate_fail
+fi
+# ---- the gate as it was before the shim, unchanged ----
 # Gate script for online operations.
 # Runs as a PreToolUse hook on Bash commands. Works in bypassPermissions mode
 # because hooks are external to the permission system.

@@ -21,11 +21,14 @@ visibility = "public"
 # merge-pr covers a merge; an unresolved security line and a declared check's
 # `confirm:` still stay a person's call.
 # A successor coordinator is dispatched with `--role coordinator` instead of
-# being named by instance. The gate-online hook decides merges, closes and
-# releases for a dispatched session by its grant, through `niwa authority
-# check` (niwa 0.38.0); without cut-release a release is denied, as a merge
-# is without merge-pr. Every other session, and every session on a niwa
-# without that command, gets the hook's verdict from before the grant.
+# being named by instance. `niwa gate hook` (niwa 0.55.0), which the
+# gate-online hook asks on every call, decides merges, closes and releases for
+# a dispatched session by its grant and the [gate] table below; without
+# cut-release a release is denied, as a merge is without merge-pr.
+# The ceiling and the coordinator role keep cut-release by a decision made
+# for this workspace: niwa's gates requirements ask for a ceiling of merge-pr
+# and close-issue only, and that one is superseded here, so the release
+# mappings in [gate.operations] below resolve to a grantable authority.
 # `level` is left to niwa's default. Needs niwa 0.36.0; older versions warn and ignore it.
 [authority]
 ceiling = ["merge-pr", "close-issue", "cut-release"]
@@ -33,17 +36,89 @@ ceiling = ["merge-pr", "close-issue", "cut-release"]
 [authority.roles.coordinator]
 authorities = ["merge-pr", "close-issue", "cut-release"]
 
+# --- Gate ---
+
+# The policy `niwa gate hook` decides from (niwa 0.55.0; see niwa's
+# docs/guides/gate-policy.md). Operations map to the authority a dispatched
+# session needs, or to a fixed verdict for every session; a session niwa
+# didn't dispatch gets niwa's undispatched defaults for an authority-mapped
+# operation. The overlay may only narrow this table. Which instances may
+# merge for a session niwa didn't dispatch is a machine setting,
+# `[global] gate_exempt_instances` in ~/.config/niwa/config.toml.
+[gate.operations]
+pr-merge         = "merge-pr"
+pr-close         = "close-issue"
+issue-close      = "close-issue"
+release-create   = "cut-release"
+release-workflow = "cut-release"
+tag-push         = "cut-release"
+force-push       = "ask"
+repo-delete      = "deny"
+forge-settings   = "deny"
+gate-write       = "deny"
+# protected-push isn't mapped: the forge holds main, and with `protected = []`
+# it never matches.
+
+# Argv prefixes, matched on the resolved command. Each "git config <key>"
+# entry also matches "git config set <key>".
+[gate.commands]
+deny = ["curl", "wget", "nc", "ncat", "netcat", "niwa reap",
+        "gh alias set", "gh alias import", "gh extension install",
+        "gh issue delete", "gh repo edit", "gh secret", "gh variable",
+        "gh ruleset create", "gh ruleset edit", "gh ruleset delete"]
+ask  = ["gh auth switch", "gh auth token", "git credential", "unset GH_TOKEN",
+        "niwa config", "niwa apply", "niwa init", "niwa reset",
+        "claude", "codex", "git config alias.", "git config push.",
+        "git config core.fsmonitor", "git config core.hooksPath",
+        "git config gpg.program", "git config filter.",
+        "git config core.pager", "git config core.editor",
+        "git config core.sshCommand", "git config sequence.editor",
+        "git config diff.external", "git config credential.helper",
+        "gh config set pager", "gh config set editor", "gh config set browser"]
+
+# shirabe's merge scripts, by the authority a run of one needs.
+[gate.scripts]
+merge-pr = ["merge-exec.sh", "land-merge.sh", "coord-merge.sh"]
+
+[gate.release]
+workflows = ["prepare-release.yml", "prepare-release.yaml", "release-prepare.yml",
+             "release-prepare.yaml", "Prepare Release"]
+
+[gate.branches]
+protected = []
+
+# Tool-server calls, by operation; mcp__<server>__<tool>, matched on <tool>
+# on every server.
+[gate.tools]
+forge_servers    = ["github"]
+pr-merge         = ["merge_pull_request"]
+pr-close         = ["update_pull_request:state=closed"]
+issue-close      = ["close_issue", "update_issue:state=closed", "issue_write:state=closed"]
+release-workflow = ["run_workflow:@release"]
+read             = ["get_*", "list_*", "search_*"]
+
 # --- Claude ---
 
 [claude]
 marketplaces = ["tsukumogami/shirabe", "tsukumogami/koto"]
 plugins = ["shirabe@shirabe", "koto-skills@koto"]
 
-# env-print-guard.sh refuses a bare env, printenv or set, which would print
-# every secret in the session's environment into the transcript.
+# gate-online.sh is a shim over `niwa gate hook`, which decides a Bash or
+# Monitor command, a write by an edit tool to the gate's own files, and a
+# tool-server call. It runs for each of those tools. env-print-guard.sh refuses
+# a bare env, printenv or set, which would print every secret in the session's
+# environment into the transcript.
+[[claude.hooks.pre_tool_use]]
+matcher = "Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit"
+scripts = ["hooks/pre_tool_use/gate-online.sh"]
+
+[[claude.hooks.pre_tool_use]]
+matcher = "^mcp__"
+scripts = ["hooks/pre_tool_use/gate-online.sh"]
+
 [[claude.hooks.pre_tool_use]]
 matcher = "Bash"
-scripts = ["hooks/pre_tool_use/gate-online.sh", "hooks/pre_tool_use/env-print-guard.sh"]
+scripts = ["hooks/pre_tool_use/env-print-guard.sh"]
 
 [[claude.hooks.stop]]
 scripts = ["hooks/stop/workflow-continue.sh"]
@@ -66,7 +141,7 @@ scripts = ["hooks/session_start/shirabe-re-anchor.sh"]
 attribution = "false"
 
 [claude.env]
-promote = ["GH_TOKEN", "GATE_MERGE_EXEMPT_INSTANCE", "REVIEW_SHADOW_SITES", "JEV_API_KEY", "DOCKER_HOST", "SHIRABE_FLOOR_REQUIRE_ROOTLESS"]
+promote = ["GH_TOKEN", "REVIEW_SHADOW_SITES", "JEV_API_KEY", "DOCKER_HOST", "SHIRABE_FLOOR_REQUIRE_ROOTLESS"]
 
 # --- Sessions ---
 
@@ -248,7 +323,6 @@ REVIEW_SHADOW_SITES = "1"
 # personal niwa config, never from [env.vars] here: base values win over overlay
 # values per key, so a default here would silently replace the overlay's.
 [env.vars.optional]
-GATE_MERGE_EXEMPT_INSTANCE = "Names of the instances whose sessions may merge pull requests despite the gate-online hook: one name, or several separated by commas, one merging coordinator per host. With niwa 0.38.0 or later it applies only to sessions niwa didn't dispatch; a dispatched session merges by its grant. Leave unset and such sessions are denied merges in every instance, which is the default."
 DOCKER_HOST = "Docker daemon socket every session talks to, for hosts that run a rootless daemon (unix:///run/user/<uid>/docker.sock). Leave unset and docker uses its own context or default socket, unchanged."
 SHIRABE_FLOOR_REQUIRE_ROOTLESS = "Set to 1 on hosts that allow rootless containers only: shirabe's check-bash-floor.sh then refuses a rootful daemon instead of printing a notice. Leave unset and a rootful daemon is allowed."
 
