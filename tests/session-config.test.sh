@@ -8,7 +8,8 @@
 # dispatch profiles and the default profile's value. The rest run each parsed
 # command under sh -c, the way niwa does, with only the variables niwa passes
 # it (PATH, HOME, NIWA_REAP_KEY and NIWA_SESSION_ID for on_reap; PATH, HOME,
-# NIWA_REMOVE_PATH, NIWA_REMOVE_STEP and NIWA_SESSION_IDS for before_remove),
+# NIWA_REMOVE_PATH, NIWA_REMOVE_STEP, NIWA_SESSION_IDS and, when a case sets
+# it, NIWA_REMOVE_SESSIONS_ENDED for before_remove),
 # plus each name the table's env list declares, when it's set, against stubs in
 # a scratch HOME: no koto or shirabe installed on the host is ever reached.
 # Both env lists carry koto's session store settings, so the store cases
@@ -71,9 +72,10 @@ printf '%s; %s; %s' "$step1" "$step2" "$step3" >"$work/expected"
 # removes it; gone means its nearest existing ancestor is a directory the
 # process can search, so a path under an unsearchable parent goes on to koto
 # instead; no koto, or a koto whose `session needed --help` fails, exits 2,
-# so niwa keeps it; otherwise koto's own exit status decides.
+# so niwa keeps it; otherwise koto's own exit status decides, and koto is
+# given --owner-ended only when NIWA_REMOVE_SESSIONS_ENDED is exactly 1.
 before=$(cat <<'EOF'
-p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; exec koto session needed "$NIWA_REMOVE_PATH"
+p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; if [ "${NIWA_REMOVE_SESSIONS_ENDED-}" = 1 ]; then set -- --owner-ended; else set --; fi; exec koto session needed "$@" "$NIWA_REMOVE_PATH"
 EOF
 )
 printf '%s' "$before" >"$work/expected-before"
@@ -438,14 +440,20 @@ chmod +x "$brokenkoto/koto"
 
 # run_before <PATH> <remove-path> <koto exit> <koto line>: the command under
 # sh -c with niwa's fixed environment for the gate and the names
-# before_remove's env list declares. Prints the exit status.
+# before_remove's env list declares. Prints the exit status. When the caller
+# sets ENDED (to any value, empty included), it's passed as
+# NIWA_REMOVE_SESSIONS_ENDED, the way niwa passes its finding; otherwise the
+# variable is missing, as from a niwa that predates it.
 run_before() {
     : >"$work/needed.log"; : >"$work/koto-home.log"
     printf '%s\n' "$4" >"$work/needed.out"
     echo "$3" >"$work/needed.rc"
     declared "$work/env-before"
+    local ended=()
+    [ -n "${ENDED+x}" ] && ended=(NIWA_REMOVE_SESSIONS_ENDED="$ENDED")
     env -i PATH="$1" HOME="$home" NIWA_REMOVE_PATH="$2" NIWA_REMOVE_STEP=reap \
         NIWA_SESSION_IDS="sess-1 sess-2" ${passed[@]+"${passed[@]}"} \
+        ${ended[@]+"${ended[@]}"} \
         "$base/sh" -c "$(cat "$work/command-before")" >"$work/out" 2>&1
     echo "$?"
 }
@@ -571,6 +579,58 @@ if [ "$rc" = 2 ] && [ ! -s "$work/out" ] \
     ok "koto whose --help fails another way: exits 2, not koto's status, and never asks about the path"
 else
     bad "broken koto: wanted a non-zero exit (2) so niwa keeps the path: rc=$rc log=[$(cat "$work/needed.log")] out=[$(cat "$work/out")]"
+fi
+
+# --- The sessions-ended finding ---
+
+# niwa's finding reaches koto as --owner-ended only when the variable is
+# exactly 1. Every other value, and a missing one, asks koto as before.
+rc=$(unset ENDED; run_before "$needkoto" "$inst" 1 "needed")
+if [ "$rc" = 1 ] && [ "$(sed -n 2p "$work/needed.log")" = "[session][needed][$inst]" ]; then
+    ok "sessions-ended unset: koto is asked with no flag"
+else
+    bad "sessions-ended unset: rc=$rc log=[$(cat "$work/needed.log")]"
+fi
+
+rc=$(ENDED=1 run_before "$needkoto" "$inst" 0 "not needed")
+if [ "$rc" = 0 ] && [ "$(cat "$work/out")" = "not needed" ] \
+    && [ "$(cat "$work/needed.log")" = "[session][needed][--help]
+[session][needed][--owner-ended][$inst]" ]; then
+    ok "sessions-ended 1: koto is asked with --owner-ended before the path"
+else
+    bad "sessions-ended 1: rc=$rc log=[$(cat "$work/needed.log")] out=[$(cat "$work/out")]"
+fi
+
+for v in 0 "" 01 " 1" "1 " yes true; do
+    rc=$(ENDED=$v run_before "$needkoto" "$inst" 1 "needed")
+    if [ "$rc" = 1 ] && [ "$(sed -n 2p "$work/needed.log")" = "[session][needed][$inst]" ]; then
+        ok "sessions-ended [$v]: koto is asked with no flag"
+    else
+        bad "sessions-ended [$v]: wanted no flag: rc=$rc log=[$(cat "$work/needed.log")]"
+    fi
+done
+
+for want in 0 1 2 3; do
+    rc=$(ENDED=1 run_before "$needkoto" "$inst" "$want" "koto says $want")
+    if [ "$rc" = "$want" ] && [ "$(cat "$work/out")" = "koto says $want" ]; then
+        ok "sessions-ended 1, koto exits $want: the command exits $want with koto's line"
+    else
+        bad "sessions-ended 1, koto exits $want: rc=$rc out=[$(cat "$work/out")]"
+    fi
+done
+
+rc=$(ENDED=1 run_before "$needkoto" "$odd" 0 "not needed")
+if [ "$rc" = 0 ] && [ "$(sed -n 2p "$work/needed.log")" = "[session][needed][--owner-ended][$odd]" ]; then
+    ok "sessions-ended 1 with a path holding spaces, quotes, \$ and *: koto gets the flag and the path as one argument"
+else
+    bad "sessions-ended 1, odd path: rc=$rc log=[$(cat "$work/needed.log")]"
+fi
+
+rc=$(ENDED=1 run_before "$oldkoto" "$inst" 1 "needed")
+if [ "$rc" = 2 ] && [ "$(cat "$work/needed.log")" = "[session][needed][--help]" ]; then
+    ok "sessions-ended 1 with a koto without the verb: exits 2, so niwa keeps the path"
+else
+    bad "sessions-ended 1, old koto: rc=$rc log=[$(cat "$work/needed.log")]"
 fi
 
 echo
