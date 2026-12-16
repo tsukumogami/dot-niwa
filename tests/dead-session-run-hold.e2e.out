@@ -1,0 +1,53 @@
+niwa: niwa 0.57.0
+koto: koto 0.52.0 (790394b 2026-12-16T07:39:48Z)
+
+ok   the scratch workspaces' [session.before_remove] is dot-niwa's, command byte for byte
+
+# Case 1: every session ended, koto run stopped partway: removed
+     run before: e2e-run work running start>work
+ok   control: without --owner-ended, koto says the instance is needed (exit 1)
+     $ niwa reap (exit 0)
+     | Reaped 1 orphaned ephemeral instance(s)
+     | niwa: reaped 1 unit, trimmed 0 build trees, kept 0; 0 stopped units not retired, 0 B; 0 kept-set entries due; 0 units not reached (niwa list)
+ok   reap removes the instance and its mapping: "Reaped 1 orphaned ephemeral instance(s)"
+     run after:  e2e-run work running start>work
+ok   koto still lists the run, running in work, with its steps start>work
+ok   koto status still answers for the run: e2e-run work terminal=false
+
+# Case 2: the session still running: refused, naming the session
+     $ niwa destroy case2-22222222-222 (exit 1)
+     | niwa: case2-22222222-222 is still needed:
+     |   - Claude session 22222222-2222-4222-8222-222222222222 is still running
+     |   - reason from before_remove: "needed: session e2e-run has an unfinished run; release it with koto cancel e2e-run"
+     | nothing was destroyed; once nothing needs it, run niwa destroy again, or use --force to destroy it anyway
+ok   destroy refuses: "  - Claude session 22222222-2222-4222-8222-222222222222 is still running", and the instance is on disk
+     $ niwa reap (exit 0)
+     | niwa: reaped 0 units, trimmed 0 build trees, kept 0; 0 stopped units not retired, 0 B; 0 kept-set entries due; 0 units not reached (niwa list)
+ok   reap leaves the instance of a live session alone: "reaped 0 units", instance and mapping on disk
+
+# Case 3a: every session ended, koto's store unreadable: kept
+     $ niwa reap (exit 0)
+     | niwa: kept case3a-3a3a3a3a-3a3: reason from before_remove: "can't decide: the sessions directory can't be listed: failed to list $SCRATCH/koto-case3a/sessions: Permission denied (os error 13)"
+     | niwa: reaped 0 units, trimmed 0 build trees, kept 0; 0 stopped units not retired, 0 B; 0 kept-set entries due; 0 units not reached (niwa list)
+ok   reap keeps it on koto's unreadable-store line: niwa: kept case3a-3a3a3a3a-3a3: reason from before_remove: "can't decide: the sessions directory can't be listed: failed to list $SCRATCH/koto-case3a/sessions: Permission denied (os error 13)"
+
+# Case 3b: every session ended, koto slower than the timeout: kept
+     $ niwa reap (exit 0)
+     | niwa: kept case3b-3b3b3b3b-3b3: before_remove timed out after 10s
+     | niwa: reaped 0 units, trimmed 0 build trees, kept 0; 0 stopped units not retired, 0 B; 0 kept-set entries due; 0 units not reached (niwa list)
+ok   reap keeps it: "niwa: kept case3b-3b3b3b3b-3b3: before_remove timed out after 10s"
+ok   the slow koto was asked with --owner-ended, after the --help probe
+     PATH before_remove got: $SCRATCH/bin-koto-slow:$SCRATCH/bin-claude:/usr/bin:/bin:/usr/sbin
+ok   before_remove's PATH is niwa's with the in-root entry dropped and the scratch koto first
+
+# Case 4: every session ended, koto without --owner-ended: kept
+     $ niwa reap (exit 0)
+     | niwa: kept case4-44444444-444: reason from before_remove: "For more information, try '--help'."
+     | niwa: reaped 0 units, trimmed 0 build trees, kept 0; 0 stopped units not retired, 0 B; 0 kept-set entries due; 0 units not reached (niwa list)
+ok   reap keeps it: "niwa: kept case4-44444444-444: reason from before_remove: \"For more information, try '--help'.\""
+ok   the koto was asked with --owner-ended and refused it (exit 2)
+     run: e2e-run work running start>work
+
+ok   the koto planted inside each workspace root never ran
+
+14 passed, 0 failed
