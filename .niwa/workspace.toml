@@ -80,6 +80,11 @@ ask  = ["gh auth switch", "gh auth token", "git credential", "unset GH_TOKEN",
 [gate.scripts]
 merge-pr = ["merge-exec.sh", "land-merge.sh", "coord-merge.sh"]
 
+# Command rules a grant decides instead of the ask rule. Needs niwa v0.58.0+.
+[gate.commands.authority]
+"niwa apply"         = "cut-release"
+"claude plugin list" = "cut-release"
+
 [gate.release]
 workflows = ["prepare-release.yml", "prepare-release.yaml", "release-prepare.yml",
              "release-prepare.yaml", "Prepare Release"]
