@@ -247,9 +247,12 @@ drop_account_connectors = true
 # workspace the KOTO_SESSION_* settings name the backend, bucket and
 # endpoint. Without them the koto started here resolves the local store and
 # closes nothing, or the wrong thing. niwa refuses a credential-shaped name in
-# these lists (one ending _KEY or starting AWS_), so the store's access key
-# pair isn't among them. The list matches before_remove's below. The command
-# never prints a variable's value.
+# env (one ending _KEY or starting AWS_), so the store's access key pair goes
+# in secrets instead: niwa resolves those two declared secrets the way it does
+# for an instance and passes them in the command's environment only. A host
+# that doesn't supply them gets a warning naming the key and the command runs
+# without it. Both lists match before_remove's below. The command never
+# prints a variable's value. The secrets list needs a niwa that supports it.
 [session.on_reap]
 command = '''r=0; if [ -n "$NIWA_REAP_KEY" ] && command -v koto >/dev/null 2>&1 && koto session anchor close --help >/dev/null 2>&1; then koto session anchor close --key="$NIWA_REAP_KEY" --harness-session="$NIWA_SESSION_ID" || r=$?; fi; [ "$r" -eq 0 ] || echo "on_reap: koto session anchor close exited $r" >&2; v=$(ls "$HOME/.claude/plugins/cache/shirabe/shirabe" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1); s="$HOME/.claude/plugins/cache/shirabe/shirabe/$v/skills/coordinate/scripts/unit-removed.sh"; [ -n "$v" ] && [ -O "$s" ] && [ -x "$s" ] && "$s" record >/dev/null 2>&1 || true; exit "$r"'''
 timeout = "20s"
@@ -258,6 +261,7 @@ env = ["KOTO_HOME",
        "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION",
        "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS",
        "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"]
+secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
 
 # Asked before niwa removes an instance or a worktree: by the reap that starts
 # `niwa dispatch`, its backstop, `niwa watch`'s discard of a staged review, the
@@ -295,7 +299,8 @@ env = ["KOTO_HOME",
 # backend, unless KOTO_HOME moves that root, and on a cloud workspace the
 # KOTO_SESSION_* settings say which store the session lives in. Without them
 # koto would answer from the wrong store, and niwa removes the path on that
-# answer. The list matches on_reap's above. The value is a TOML literal string
+# answer. The store's access key pair comes through secrets, as for on_reap.
+# Both lists match on_reap's above. The value is a TOML literal string
 # checked byte for byte by tests/session-config.test.sh.
 # Needs niwa 0.40.0 and koto 0.27.0; the owner-ended answer needs koto 0.52.0
 # and a niwa that sets NIWA_REMOVE_SESSIONS_ENDED.
@@ -307,6 +312,7 @@ env = ["KOTO_HOME",
        "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION",
        "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS",
        "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"]
+secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
 
 # --- Environment ---
 
@@ -326,6 +332,8 @@ ANTHROPIC_API_KEY  = "Anthropic API key. Only needed to run Claude Code against 
 TAVILY_API_KEY     = "Tavily search API key. Enables the Tavily provider for web search in research workflows; without it search falls back to DuckDuckGo."
 BRAVE_API_KEY      = "Brave search API key. Alternative web-search provider; same fallback applies when unset."
 TELEGRAM_BOT_TOKEN = "Telegram bot token. Enables workflow notifications to a Telegram channel; without it notifications are skipped."
+KOTO_SESSION_CLOUD_ACCESS_KEY = "Access key id for koto's cloud session store. The on_reap and before_remove commands below get it through their secrets list so they reach the store a session lives in. Supply it from an overlay or your personal niwa config. Without it a cloud-backed host's removal commands can't reach the store; a local-store host needs neither key."
+KOTO_SESSION_CLOUD_SECRET_KEY = "Secret key paired with KOTO_SESSION_CLOUD_ACCESS_KEY, used the same way. Supply it from an overlay or your personal niwa config, never from this file."
 JEV_API_KEY        = "API key for the Jev decider that shirabe's review-shadow sites ask for shadow verdicts (REVIEW_SHADOW_SITES in [env.vars] below). Supply it from an overlay or your personal niwa config. Without it the sites record no-key and send nothing; everything else is unaffected."
 
 [env.vars]

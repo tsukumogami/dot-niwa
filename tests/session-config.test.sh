@@ -10,11 +10,12 @@
 # it (PATH, HOME, NIWA_REAP_KEY and NIWA_SESSION_ID for on_reap; PATH, HOME,
 # NIWA_REMOVE_PATH, NIWA_REMOVE_STEP, NIWA_SESSION_IDS and, when a case sets
 # it, NIWA_REMOVE_SESSIONS_ENDED for before_remove),
-# plus each name the table's env list declares, when it's set, against stubs in
-# a scratch HOME: no koto or shirabe installed on the host is ever reached.
-# Both env lists carry koto's session store settings, so the store cases
-# check that koto sees each one unchanged, that no credential value reaches a
-# hook's output, and that on_reap returns koto's failure.
+# plus each name the table's env and secrets lists declare, when it's set,
+# against stubs in a scratch HOME: no koto or shirabe installed on the host is
+# ever reached. Both env lists carry koto's session store settings and both
+# secrets lists the store's access key pair, so the store cases check that koto
+# sees each setting unchanged and each key set, that no credential value
+# reaches a hook's output, and that on_reap returns koto's failure.
 #
 # Usage: tests/session-config.test.sh [path-to-workspace.toml]
 #
@@ -46,8 +47,10 @@ trap 'rm -rf "$work"' EXIT
 # through the env lists; only the cases that set them should pass them.
 store_names="KOTO_HOME KOTO_SESSION_BACKEND KOTO_SESSION_CLOUD_BUCKET KOTO_SESSION_CLOUD_ENDPOINT KOTO_SESSION_CLOUD_REGION KOTO_SESSION_CLOUD_PATH_STYLE KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"
 # The store's credential variables. niwa refuses a credential-shaped name in
-# these env lists, so neither list declares them; the cases still set them to
-# a marker value and check that the marker never reaches a hook's output.
+# env, so the two koto keys come through each table's secrets list, which
+# niwa fills from the workspace's declared secrets; the AWS_ names are in
+# neither list. The cases set all four to a marker value and check that the
+# marker never reaches a hook's output and that koto sees only the two keys.
 cred_names="KOTO_SESSION_CLOUD_ACCESS_KEY KOTO_SESSION_CLOUD_SECRET_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY"
 # shellcheck disable=SC2086
 unset $store_names $cred_names
@@ -94,19 +97,22 @@ with open(out + "/command", "w", encoding="utf-8", newline="") as f:
     f.write(on_reap.get("command", ""))
 with open(out + "/command-before", "w", encoding="utf-8", newline="") as f:
     f.write(before_remove.get("command", ""))
-# Each table's env list, one name per line, for the runs below.
-for name, table in (("env", on_reap), ("env-before", before_remove)):
+# Each table's env and secrets lists, one name per line, for the runs below.
+for name, table, key in (("env", on_reap, "env"), ("env-before", before_remove, "env"),
+                         ("secrets", on_reap, "secrets"), ("secrets-before", before_remove, "secrets")):
     with open(out + "/" + name, "w", encoding="utf-8") as f:
-        f.write("".join(n + "\n" for n in table.get("env") or []))
+        f.write("".join(n + "\n" for n in table.get(key) or []))
 with open(out + "/shape.json", "w", encoding="utf-8") as f:
     json.dump({
         "session_keys": sorted(session),
         "on_reap_keys": sorted(on_reap),
         "on_reap_env": on_reap.get("env"),
+        "on_reap_secrets": on_reap.get("secrets"),
         "timeout": on_reap.get("timeout"),
         "before_remove_keys": sorted(before_remove),
         "before_remove_timeout": before_remove.get("timeout"),
         "before_remove_env": before_remove.get("env"),
+        "before_remove_secrets": before_remove.get("secrets"),
         "default_dispatch_profile": session.get("default_dispatch_profile"),
         "dispatch_env": session.get("dispatch_env"),
         "dispatch_profiles": session.get("dispatch_profiles"),
@@ -132,25 +138,29 @@ else
 fi
 
 shape=$(cat "$work/shape.json")
-want='{"before_remove_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "before_remove_keys": ["command", "env", "timeout"], "before_remove_timeout": "10s", "default_dispatch_profile": "worker-lean", "dispatch_env": {"passthrough": ["KOTO_DISPATCHER_ANCHOR"], "unset": ["KOTO_ANCHOR"]}, "dispatch_profiles": {"coordinator": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "EnterWorktree", "Skill"]}, "coordinator-window": {"auto_compact_window": 280000}, "worker": {"auto_compact_window": 280000}, "worker-lean": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "ScheduleWakeup", "mcp__claude-in-chrome"]}}, "on_reap_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "on_reap_keys": ["command", "env", "timeout"], "session_keys": ["before_remove", "default_dispatch_profile", "dispatch_env", "dispatch_profiles", "on_reap"], "timeout": "20s"}'
+want='{"before_remove_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "before_remove_keys": ["command", "env", "secrets", "timeout"], "before_remove_secrets": ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"], "before_remove_timeout": "10s", "default_dispatch_profile": "worker-lean", "dispatch_env": {"passthrough": ["KOTO_DISPATCHER_ANCHOR"], "unset": ["KOTO_ANCHOR"]}, "dispatch_profiles": {"coordinator": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "EnterWorktree", "Skill"]}, "coordinator-window": {"auto_compact_window": 280000}, "worker": {"auto_compact_window": 280000}, "worker-lean": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "ScheduleWakeup", "mcp__claude-in-chrome"]}}, "on_reap_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "on_reap_keys": ["command", "env", "secrets", "timeout"], "on_reap_secrets": ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"], "session_keys": ["before_remove", "default_dispatch_profile", "dispatch_env", "dispatch_profiles", "on_reap"], "timeout": "20s"}'
 if [ "$shape" = "$want" ]; then
-    ok "timeouts, dispatch_env lists, dispatch profiles, the default profile and [session] keys are exactly as declared"
+    ok "timeouts, env and secrets lists, dispatch_env lists, dispatch profiles, the default profile and [session] keys are exactly as declared"
 else
     bad "[session] shape: got $shape"
 fi
 
-# declared <env-file>: sets the array `passed` to NAME=VALUE for each name the
-# table's env list declares that is set here, the way niwa adds them to its
-# fixed environment. A declared name that isn't set is left out.
+# declared <list-file>...: sets the array `passed` to NAME=VALUE for each name
+# the table's lists declare that is set here, the way niwa adds them to its
+# fixed environment. A declared name that isn't set is left out. Here a
+# secret's value comes from this environment; niwa resolves it from the
+# workspace's secrets instead, and passes it the same way.
 declared() {
     passed=()
-    local n
-    while IFS= read -r n; do
-        [ -n "$n" ] || continue
-        if [ -n "${!n+x}" ]; then
-            passed+=("$n=${!n}")
-        fi
-    done <"$1"
+    local n f
+    for f in "$@"; do
+        while IFS= read -r n; do
+            [ -n "$n" ] || continue
+            if [ -n "${!n+x}" ]; then
+                passed+=("$n=${!n}")
+            fi
+        done <"$f"
+    done
 }
 
 # --- Running the command ---
@@ -193,7 +203,7 @@ done
 # status.
 run() {
     : >"$work/koto.log"; : >"$work/koto-home.log"; : >"$work/removed.log"
-    declared "$work/env"
+    declared "$work/env" "$work/secrets"
     env -i PATH="$1" HOME="$2" NIWA_REAP_KEY="$3" NIWA_SESSION_ID=sess-1 \
         ${passed[@]+"${passed[@]}"} \
         "$base/sh" -c "$(cat "$work/command")" >"$work/out" 2>&1
@@ -244,7 +254,8 @@ fi
 # --- The session store settings ---
 
 # A koto stub that logs its arguments to store-args.log and, for each name in
-# store_names, NAME=value (or NAME=unset) to store-env.log. --help exits with
+# store_names, NAME=value (or NAME=unset) to store-env.log, and for each name
+# in cred_names, NAME=set or NAME=unset to store-cred.log. --help exits with
 # the status in $work/help.rc; any other call prints $work/stub.out and exits
 # with the status in $work/stub.rc. The stub never prints a variable's value.
 storekoto=$work/store-koto
@@ -257,6 +268,9 @@ echo >>"$work/store-args.log"
 for n in $store_names; do
     if v=\$($(command -v printenv) "\$n"); then printf '%s=%s\n' "\$n" "\$v"; else printf '%s=unset\n' "\$n"; fi
 done >>"$work/store-env.log"
+for n in $cred_names; do
+    if $(command -v printenv) "\$n" >/dev/null; then echo "\$n=set"; else echo "\$n=unset"; fi
+done >>"$work/store-cred.log"
 case " \$* " in *" --help "*) exit "\$($(command -v cat) "$work/help.rc")" ;; esac
 $(command -v cat) "$work/stub.out"
 exit "\$($(command -v cat) "$work/stub.rc")"
@@ -267,7 +281,7 @@ chmod +x "$storekoto/koto"
 # with niwa's fixed environment for the gate and the names before_remove's
 # env list declares. Prints the exit status.
 run_before_env() {
-    declared "$work/env-before"
+    declared "$work/env-before" "$work/secrets-before"
     env -i PATH="$1" HOME="$home" NIWA_REMOVE_PATH="$2" NIWA_REMOVE_STEP=reap \
         NIWA_SESSION_IDS="sess-1 sess-2" ${passed[@]+"${passed[@]}"} \
         "$base/sh" -c "$(cat "$work/command-before")" >"$work/out" 2>&1
@@ -277,7 +291,7 @@ run_before_env() {
 # store_stub <help-rc> <rc> <out>: what the store stub answers. An empty
 # <out> prints nothing.
 store_stub() {
-    : >"$work/store-args.log"; : >"$work/store-env.log"
+    : >"$work/store-args.log"; : >"$work/store-env.log"; : >"$work/store-cred.log"
     echo "$1" >"$work/help.rc"; echo "$2" >"$work/stub.rc"
     if [ -n "$3" ]; then printf '%s\n' "$3"; fi >"$work/stub.out"
 }
@@ -317,6 +331,26 @@ if [ "$rc" = 0 ] && [ "$(cat "$work/store-env.log")" = "$want_env" ]; then
     ok "store settings set: before_remove passes every one, and koto sees each unchanged"
 else
     bad "before_remove doesn't pass the store settings unchanged: rc=$rc seen=[$(cat "$work/store-env.log")]"
+fi
+
+# The access key pair reaches koto through each secrets list; the AWS_ names,
+# in neither list, never do.
+want_cred=$(printf '%s\n' KOTO_SESSION_CLOUD_ACCESS_KEY=set KOTO_SESSION_CLOUD_SECRET_KEY=set AWS_ACCESS_KEY_ID=unset AWS_SECRET_ACCESS_KEY=unset)
+store_stub 0 0 ""
+rc=$(export_store v1; run "$storekoto" "$home" key-1)
+if [ "$rc" = 0 ] && [ "$(cat "$work/store-cred.log")" = "$want_cred
+$want_cred" ]; then
+    ok "access keys set: on_reap passes the two in its secrets list and no other credential"
+else
+    bad "on_reap's credentials: rc=$rc seen=[$(cat "$work/store-cred.log")]"
+fi
+store_stub 0 0 "not needed"
+rc=$(export_store v1; run_before_env "$storekoto" "$work")
+if [ "$rc" = 0 ] && [ "$(cat "$work/store-cred.log")" = "$want_cred
+$want_cred" ]; then
+    ok "access keys set: before_remove passes the two in its secrets list and no other credential"
+else
+    bad "before_remove's credentials: rc=$rc seen=[$(cat "$work/store-cred.log")]"
 fi
 
 # A koto refusal from the anchor close reaches niwa: the hook exits non-zero
@@ -448,7 +482,7 @@ run_before() {
     : >"$work/needed.log"; : >"$work/koto-home.log"
     printf '%s\n' "$4" >"$work/needed.out"
     echo "$3" >"$work/needed.rc"
-    declared "$work/env-before"
+    declared "$work/env-before" "$work/secrets-before"
     local ended=()
     [ -n "${ENDED+x}" ] && ended=(NIWA_REMOVE_SESSIONS_ENDED="$ENDED")
     env -i PATH="$1" HOME="$home" NIWA_REMOVE_PATH="$2" NIWA_REMOVE_STEP=reap \
