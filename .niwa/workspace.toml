@@ -374,3 +374,24 @@ source = "repos/tsuku.md"
 
 [content.repos.koto]
 source = "repos/koto.md"
+
+# Asked by niwa's session watcher and its removal rule: is this session
+# attended? The adapter answers from koto's session mode read (leases,
+# activity, a mode set by hand) and answers own-record when koto isn't
+# installed, so niwa's own record decides. A koto that can't answer leaves the
+# session alone and keeps its unit as can't tell. The env and secrets lists
+# match on_reap's, so koto reads the same session store. Needs a niwa that
+# carries the own-record answer and [session.answers] secrets (niwa#1192 and
+# niwa#1196), and
+# koto with `session mode get` (koto#926).
+[session.answers.mode]
+command = "sh .niwa/answers/mode.sh"
+timeout = "10s"
+# The answer is the one read for both dialogs and removal, not only a hold.
+final_say = true
+env = ["KOTO_HOME",
+       "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET",
+       "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION",
+       "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS",
+       "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"]
+secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
