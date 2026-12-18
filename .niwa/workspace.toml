@@ -387,6 +387,8 @@ source = "repos/koto.md"
 [session.answers.mode]
 command = "sh .niwa/answers/mode.sh"
 timeout = "10s"
+# The answer is the one read for both dialogs and removal, not only a hold.
+final_say = true
 env = ["KOTO_HOME",
        "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET",
        "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION",
