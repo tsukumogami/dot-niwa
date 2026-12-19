@@ -3,15 +3,52 @@
 Declarative workspace configuration for the tsukumogami org, managed by
 [niwa](https://github.com/tsukumogami/niwa).
 
+## Prerequisites
+
+niwa clones over SSH: the config repo at `niwa init`, and every repo at
+`niwa create` through the SSH URL GitHub lists for it. You need a GitHub SSH
+key and `github.com` in `~/.ssh/known_hosts`. `gh auth login --git-protocol ssh`
+can generate a key and upload it for you; then run `ssh -T git@github.com` once
+to accept the host key.
+
+Everything else but Claude Code installs with [tsuku](https://tsuku.dev):
+
+```bash
+tsuku install git gh jq
+tsuku install tsukumogami/niwa tsukumogami/koto tsukumogami/shirabe
+```
+
+The `tsukumogami/` recipes live in each tool's own repo, and tsuku asks you to
+approve each of those sources the first time. Here's why each tool is on the
+list:
+
+- **niwa** 0.45.0 or newer, which some settings in `workspace.toml` need.
+- **koto**. niwa asks it before removing an instance or worktree
+  (`[session.before_remove]`). Without koto, niwa keeps everything.
+- **shirabe**. The compaction hooks here run it from
+  `~/.tsuku/tools/current/shirabe`, and the shirabe plugin's hook blocks
+  `git push`, `gh pr create` and `gh pr edit` until it's installed.
+- **jq**. The pre-tool-use and stop hooks under `.niwa/hooks/` parse their
+  input with it.
+- **Claude Code**. Install it with Anthropic's own installer; tsuku's `claude`
+  recipe doesn't support macOS yet.
+
 ## Setup
+
+Log in with `gh` first. When `GH_TOKEN` isn't set, niwa calls the GitHub API
+with the token `gh auth token` prints.
 
 ```bash
 niwa init tsukumogami --from tsukumogami/dot-niwa
+cd tsukumogami
 niwa create
 ```
 
-That is the whole setup. You need no credentials, no vault client, and no
-account beyond whatever `git clone` already needs.
+`niwa init` creates `./tsukumogami/`. If niwa's shell wrapper is loaded, init
+has already moved you into it, so skip the `cd`.
+
+You don't need a vault client or any secret to set up. Cloning does need the
+GitHub SSH key above.
 
 ## Secrets
 
