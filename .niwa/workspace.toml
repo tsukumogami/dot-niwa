@@ -395,3 +395,7 @@ env = ["KOTO_HOME",
        "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS",
        "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"]
 secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
+
+[authority.roles.config-edit]
+authorities = []
+writes      = ["public/dot-niwa/.niwa/hooks/**"]
