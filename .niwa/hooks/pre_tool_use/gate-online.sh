@@ -186,7 +186,7 @@ if [ "${1-}" != --gate-online-fallback ]; then
 
     gate_rc=0
     gate_run 3 "$gate_tmp/answer" /dev/null "$gate_niwa" gate hook -C "${0%/*}" || gate_rc=$?
-    if [ "$gate_rc" -eq 137 ]; then
+    if [ "$gate_rc" -eq 124 ] || [ "$gate_rc" -eq 137 ]; then
         gate_why="niwa gate hook gave no answer within 3 seconds"
         gate_fail
     elif [ "$gate_rc" -ne 0 ]; then
