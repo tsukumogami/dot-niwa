@@ -131,6 +131,7 @@ case "${STUB:-none}" in
     schema) printf '{"schema":"niwa.gate/v2","verdict":"none","reason":"","operations":[]}\n' ;;
     verdict) doc allow "" ;;
     failure) printf '{"schema":"niwa.gate/v1","verdict":"deny","reason":"the gate failed (timeout)","operations":[],"failure":"timeout"}\n' ;;
+    policy) printf '{"schema":"niwa.gate/v1","verdict":"deny","reason":"the gate failed (policy); run niwa apply","operations":[],"failure":"policy","cause":"invalid [gate.operations] pr-merge \\"bogus\\""}\n' ;;
     two) doc none ""; doc none "" ;;
     garbage) echo 'not json' ;;
     empty) : ;;
@@ -421,6 +422,55 @@ run "$HOOK_PLAIN" "$(payload 'gh pr merge 12')" NIWA_BIN="$STUB_NIWA" STUB=exit1
 expect_denied_any "an exempt-named instance: the fallback denies an undispatched gh pr merge 12 with the var set"
 run "$HOOK_PLAIN" "$(payload 'gh pr merge 12')" GATE_MERGE_EXEMPT_INSTANCE=plain
 expect_denied_any "an exempt-named instance: the fallback denies an undispatched gh pr merge 12 with the var set and no niwa"
+
+# ------------------------------------------- what a dispatched denial says
+
+# expect_says LABEL TEXT...: the hook denied and stderr holds every TEXT.
+expect_says() {
+    local label=$1 s
+    shift
+    expect_deny "$label"
+    for s in "$@"; do
+        case "$err" in
+            *"$s"*) ok ;;
+            *) bad "$label: stderr names '$s'" "$err" ;;
+        esac
+    done
+}
+check="niwa gate explain"
+p=$(payload 'git status')
+run "$HOOK_DISP" "$p"
+expect_says "no niwa: the denial says niwa wasn't found" "niwa was not found" "$check"
+run "$HOOK_DISP" "$p" NIWA_BIN="$STUB_NIWA" STUB=sleep
+expect_says "a hanging niwa: the denial names the 3-second bound" "no answer within 3 seconds" "$check"
+run "$HOOK_DISP" "$p" NIWA_BIN="$STUB_NIWA" STUB=exit1
+expect_says "niwa exiting 1: the denial names the exit status" "niwa gate hook exited 1" "$check"
+run "$HOOK_DISP" "$p" NIWA_BIN="$STUB_NIWA" STUB=unknown
+expect_says "a niwa with no gate command: the denial names the exit status" "niwa gate hook exited 1" "$check"
+run "$HOOK_DISP" "$p" NIWA_BIN="$STUB_NIWA" STUB=garbage
+expect_says "an answer that isn't a gate document: the denial says so" "an answer that isn't one niwa.gate/v1 document" "$check"
+run "$HOOK_DISP" "$p" NIWA_BIN="$STUB_NIWA" STUB=policy
+expect_says "a failure document: niwa's reason and cause reach stderr" \
+    "the gate failed (policy); run niwa apply" 'invalid [gate.operations] pr-merge "bogus"' "$check"
+# The text never names the instance's undispatched fallback for a
+# dispatched session, and it stays one line.
+run "$HOOK_DISP" "$p" NIWA_BIN="$STUB_NIWA" STUB=policy
+if [ "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" = 1 ]; then ok; else bad "the denial is one line" "$err"; fi
+# A failure document's cause can't carry a line break or control text into
+# the denial.
+cat >"$work/stub-nl" <<'STUB'
+#!/bin/sh
+cat >/dev/null
+printf '{"schema":"niwa.gate/v1","verdict":"deny","reason":"the gate failed (policy)","operations":[],"failure":"policy","cause":"a\\nb\\u001b[31mc"}\n'
+STUB
+chmod +x "$work/stub-nl"
+run "$HOOK_DISP" "$p" NIWA_BIN="$work/stub-nl"
+expect_deny "a cause with a line break and an escape: still denied"
+if [ "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" = 1 ] && ! printf '%s' "$err" | grep -q "$(printf '\033')"; then
+    ok
+else
+    bad "a cause's line break and escape are dropped" "$err"
+fi
 
 # ------------------------------------------------------------------ timing
 

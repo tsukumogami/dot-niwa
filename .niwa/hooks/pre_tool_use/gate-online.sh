@@ -48,6 +48,9 @@ if [ "${1-}" != --gate-online-fallback ]; then
     gate_done=0
     gate_tmp=
     gate_deadline=
+    # Why niwa gave no usable answer, for a dispatched session's denial. Each
+    # failure point below sets it before calling gate_fail.
+    gate_why="niwa gate gave no answer"
 
     # gate_end STATUS: the verdict is out; clean up and exit.
     gate_end() {
@@ -109,7 +112,7 @@ if [ "${1-}" != --gate-online-fallback ]; then
         local fb rc=0
         trap - ERR
         if gate_dispatched; then
-            gate_deny "niwa gate gave no answer, and the session is dispatched"
+            gate_deny "$gate_why, and the session is dispatched; check a command with: niwa gate explain '<command>', and the session with: niwa authority check"
         fi
         if [ -z "$gate_tmp" ] || [ ! -f "$gate_tmp/payload" ]; then
             gate_deny "the hook could not read the payload"
@@ -177,26 +180,41 @@ if [ "${1-}" != --gate-online-fallback ]; then
     esac
     if [ -z "$gate_niwa" ]; then
         gate_niwa=$(command -v niwa 2>/dev/null || exit 0)
-        case "$gate_niwa" in /*) ;; *) gate_fail ;; esac
+        case "$gate_niwa" in /*) ;; *) gate_why="niwa was not found"; gate_fail ;; esac
     fi
-    case "$0" in /*) ;; *) gate_fail ;; esac
+    case "$0" in /*) ;; *) gate_why="the hook's path isn't absolute, so it can't name its instance"; gate_fail ;; esac
 
     gate_rc=0
     gate_run 3 "$gate_tmp/answer" /dev/null "$gate_niwa" gate hook -C "${0%/*}" || gate_rc=$?
-    if [ "$gate_rc" -ne 0 ]; then gate_fail; fi
+    if [ "$gate_rc" -eq 124 ] || [ "$gate_rc" -eq 137 ]; then
+        gate_why="niwa gate hook gave no answer within 3 seconds"
+        gate_fail
+    elif [ "$gate_rc" -ne 0 ]; then
+        gate_why="niwa gate hook exited $gate_rc"
+        gate_fail
+    fi
 
-    # One line with the verdict, then the deny reason or the ask document.
+    # One line with the verdict, then the deny reason or the ask document. A
+    # failure document gives the word failure, then niwa's reason and cause
+    # on one line, control characters blanked and cut at 300 characters.
+    gate_why="niwa gave an answer that isn't one niwa.gate/v1 document"
     gate_out=$(jq -r -s '
         if length == 1 and (.[0] | type) == "object" then .[0] else error("count") end
-        | if .schema == "niwa.gate/v1" and (has("failure") | not)
+        | if .schema == "niwa.gate/v1"
              and (.reason | type) == "string"
              and (.verdict == "none" or .verdict == "ask" or .verdict == "deny")
           then . else error("document") end
-        | .verdict,
-          if .verdict == "ask" then
-              {hookSpecificOutput: {hookEventName: "PreToolUse",
-                permissionDecision: "ask", permissionDecisionReason: .reason}} | tojson
-          else .reason | gsub("[\r\n]"; " ") end
+        | if has("failure") then
+              "failure",
+              ([.reason, (.cause | strings)] | map(select(. != "")) | join(": ")
+               | gsub("[[:cntrl:]]"; " ") | .[0:300])
+          else
+              .verdict,
+              if .verdict == "ask" then
+                  {hookSpecificOutput: {hookEventName: "PreToolUse",
+                    permissionDecision: "ask", permissionDecisionReason: .reason}} | tojson
+              else .reason | gsub("[\r\n]"; " ") end
+          end
     ' "$gate_tmp/answer" 2>/dev/null || exit 1) || gate_fail
     gate_verdict=${gate_out%%$'\n'*}
     gate_text=
@@ -205,6 +223,7 @@ if [ "${1-}" != --gate-online-fallback ]; then
         none) gate_end 0 ;;
         ask) printf '%s\n' "$gate_text"; gate_end 0 ;;
         deny) gate_deny "$gate_text" ;;
+        failure) gate_why="niwa's gate failed: ${gate_text:-no reason given}" ;;
     esac
     gate_fail
 fi
