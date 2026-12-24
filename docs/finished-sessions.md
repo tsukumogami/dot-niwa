@@ -65,8 +65,10 @@ keep worker_two
   release.
 - `keep <session name>` keeps that session, whatever else is recorded about it.
   Write the exact name, one session on each line. The keep list wins over
-  everything, and it counts with `off` too: nothing in such a session's
-  transcript, job folder or instance is opened, only niwa's own records of it.
+  everything, and it counts with `off` too. None of the scripts opens such a
+  session: not its transcript, its job folder or its instance, only niwa's own
+  records of it. koto itself goes through all of its records when it's asked
+  something, those of kept sessions included.
 - `automatic`, on a line of its own, lets a session count as finished without
   anybody's word. See [the automatic rule](#the-automatic-rule). Before you add
   it, look at a fresh listing with the keep list in place.
