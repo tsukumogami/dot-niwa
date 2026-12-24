@@ -82,7 +82,7 @@ printf '%s; %s; %s' "$step1" "$step2" "$step3" >"$work/expected"
 # before-remove.sh, from the workspace root, and that script's exit status is
 # the command's; every other step exits 0.
 before=$(cat <<'EOF'
-p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; if [ "${NIWA_REMOVE_SESSIONS_ENDED-}" = 1 ]; then set -- --owner-ended; else set --; fi; koto session needed "$@" "$NIWA_REMOVE_PATH" || exit; [ "${NIWA_REMOVE_STEP-}" = reap ] || exit 0; exec sh .niwa/answers/before-remove.sh
+p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; if [ "${NIWA_REMOVE_SESSIONS_ENDED-}" = 1 ]; then set -- --owner-ended; else set --; fi; koto session needed "$@" "$NIWA_REMOVE_PATH" || exit; [ "${NIWA_REMOVE_STEP-}" = reap ] || exit 0; [ -s .niwa/answers/before-remove.sh ] || exit 2; exec sh .niwa/answers/before-remove.sh
 EOF
 )
 printf '%s' "$before" >"$work/expected-before"
@@ -710,14 +710,18 @@ for want in 1 2; do
         bad "reap, koto exits $want: rc=$rc log=[$(cat "$work/last.log")]"
     fi
 done
-# Nor for any other step, so a person's own removal goes as it did before.
+# Nor for any other step, so a person's own removal goes as it did before:
+# koto is asked, and its "needed" and "can't decide" keep the path.
 for s in cleanup destroy reset vet ""; do
-    rc=$(STEP=$s run_before "$needkoto" "$inst" 0 "not needed")
-    if [ "$rc" = 0 ] && [ ! -s "$work/last.log" ] && [ "$(cat "$work/out")" = "not needed" ]; then
-        ok "step [$s]: koto's answer is the only one"
-    else
-        bad "step [$s]: rc=$rc log=[$(cat "$work/last.log")] out=[$(cat "$work/out")]"
-    fi
+    for want in 0 1 2; do
+        rc=$(STEP=$s run_before "$needkoto" "$inst" "$want" "koto says $want")
+        if [ "$rc" = "$want" ] && [ ! -s "$work/last.log" ] && [ "$(cat "$work/out")" = "koto says $want" ] \
+            && [ "$(sed -n 2p "$work/needed.log")" = "[session][needed][$inst]" ]; then
+            ok "step [$s], koto exits $want: that's the answer, and before-remove.sh isn't asked"
+        else
+            bad "step [$s], koto exits $want: rc=$rc log=[$(cat "$work/last.log")] out=[$(cat "$work/out")]"
+        fi
+    done
 done
 # A missing before-remove.sh keeps the path.
 mv "$wsroot/.niwa/answers/before-remove.sh" "$work/moved.sh"
