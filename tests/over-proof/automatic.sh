@@ -8,13 +8,18 @@
 #
 #   - every one of them has ended;
 #   - in each folder, the last run ended as done, or as done_blocked and its
-#     pull request was merged, as below. An earlier run in the same folder is
-#     settled by that one;
-#   - no result of these last runs names something that somebody still has to
-#     do. A run that only waits for a person to merge its own pull request is
-#     settled once that's merged; closed isn't enough;
+#     pull request was merged, as below;
+#   - an earlier run in the same folder is settled by a later one there on the
+#     same branch. On another branch it counts for itself: it ended as done, and
+#     its pull request or its branch is still there to be asked about, or it
+#     ended otherwise and the pull request it named was merged. The branch is the
+#     one in koto's record of the run. A run whose branch koto didn't record
+#     matches no other;
+#   - no result of these runs names something that somebody still has to do,
+#     unless a later run settled it. A run that only waits for a person to merge
+#     its own pull request is settled once that's merged; closed isn't enough;
 #   - the very last run has a pull request, and it was merged;
-#   - no pull request of any of these runs is open;
+#   - no pull request that any of the runs named is open;
 #   - for some hours no run ended, none of these pull requests was merged, and
 #     nothing was written in the session. over.sh has the numbers.
 #
@@ -35,7 +40,7 @@ checking="verification verification_plan verification_ready verification_deferre
 # keeps it: the pull request it names, or none, in $named_pr, the state it was in
 # before the end, in $before, and in $waits whether it still waits for a person
 # to merge that same pull request: `waiting` is its address and ":human", and
-# nothing else, however often. Any other entry there keeps the session.
+# nothing else, however often. Any other entry there is something it still owes.
 last_result() {
   log=${KOTO_HOME:-$HOME/.koto}/sessions/$1/koto-$1.state.jsonl
   [ -f "$log" ] && [ ! -L "$log" ] || unsure "the log of this session's koto run $1 can't be read"
@@ -67,7 +72,53 @@ last_result() {
   before=${out#* }
   before=${before% *}
   waits=${out##* }
+}
+# owes_nothing NAME: goes on only when the result just read names nothing.
+owes_nothing() {
   case $waits in no | waits) ;; *) unfinished "the result of its koto run $1 names something that's still to be done" ;; esac
+}
+
+# branch_of NAME: the branch the run worked on, from koto's record of it, in
+# $on_branch. Empty when koto recorded none, or more than one.
+branch_of() {
+  log=${KOTO_HOME:-$HOME/.koto}/sessions/$1/koto-$1.state.jsonl
+  on_branch=
+  # grep ends with 1 when it finds none.
+  run grep -E '"type": ?"variable_captured"' "$log" || [ "$rc" = 1 ] || unsure "the log of this session's koto run $1 can't be read"
+  word jq -rs '[.[] | select(.type == "variable_captured" and .payload.key == "BRANCH") | .payload.value | select(. != "")] | unique
+    | if length == 1 and (.[0] | type == "string" and test("^[A-Za-z0-9._/+@#=-]+$")) then "on " + .[0] else "unknown" end' "$tmp/out" ||
+    unsure "the log of this session's koto run $1 can't be read"
+  case $out in "on "*) on_branch=${out#on } ;; esac
+}
+
+# earlier_run: a run that isn't the last one in its folder.
+earlier_run() {
+  last_result "$name" "$ending"
+  settled=no
+  if [ -n "$on_branch" ]; then
+    # shellcheck disable=SC2016
+    word jq -Rrs --arg l "$dir	$on_branch" 'if split("\n") | any(.[]; . == $l) then "yes" else "no" end' "$tmp/later" ||
+      unsure "koto's list of this session's runs can't be read"
+    settled=$out
+  fi
+  if [ "$settled" = yes ]; then
+    waits=no
+    [ "$named_pr" = none ] || ask_about named "${named_pr%"#"*}" "#${named_pr#*"#"}" none
+    return 0
+  fi
+  owes_nothing "$name"
+  if [ "$named_pr" != none ]; then
+    if [ "$ending" = "done" ]; then kind=named; else kind=merge; fi
+    ask_about "$kind" "${named_pr%"#"*}" "#${named_pr#*"#"}" none
+    return 0
+  fi
+  [ -n "$on_branch" ] || unsure "koto didn't record the branch of its earlier run $name, which ended as $ending"
+  [ "$ending" = "done" ] || unfinished "its earlier koto run $name ended as $ending, and no later run on its branch finished that"
+  # over.sh asks about the branches that are there.
+  word git -C "$dir" rev-parse --absolute-git-dir || unsure "the folder of its koto run $name can't be read"
+  if ! read_git "$out" rev-parse --verify "refs/heads/$on_branch" || ! line "$tmp/out"; then
+    unsure "its earlier koto run $name named no pull request, and its branch is gone"
+  fi
 }
 
 # ask_about KIND REPOSITORY PLACE COMMIT: one more line for merged_since.
@@ -78,9 +129,11 @@ ask_about() {
 }
 
 # ended_by_itself: the part this machine's own records answer. Leaves what to
-# ask GitHub in $tmp/ask, one line for each folder: last or other, done or
-# blocked, when its run began, repository, # and a pull request's number or a
-# branch, the run's last commit or none, and whether it waits for the merge.
+# ask GitHub in $tmp/ask, one line for each run that needs it: last or other;
+# done or blocked for the last run of a folder, and for an earlier one merge, if
+# its pull request has to be merged, or named, if it only mustn't be open; when
+# the run began, repository, # and a pull request's number or a branch, the
+# run's last commit or none, and whether it waits for the merge.
 ended_by_itself() {
   ask_koto session list --execution-dir "$inst" || unsure "koto can't list the runs of this session"
   # shellcheck disable=SC2016
@@ -98,38 +151,44 @@ ended_by_itself() {
   "open "*) unfinished "its koto run ${out#open } hasn't ended" ;;
   esac
   mv "$tmp/out" "$tmp/list" || unsure "koto's list of this session's runs can't be read"
-  # The last run in each folder, the very last one first.
+  # Every run, the last one first, and which place it has in its folder.
   run jq -r "$jq_time"'
     [.sessions[] | select(.kind != "anchor" and .kind != "anchor-close" and .parent_workflow == null)
       | . + {t: (.finished_at | t), b: (.created_at | t)}]
     | if length == 0 then error("odd") else group_by(.execution_dir) end
-    | map(max_by(.t)) | sort_by(-.t) | .[] | .id, .state, .created_at, .finished_at, .execution_dir' "$tmp/list" ||
+    | map(sort_by(-.t) | length as $n | to_entries
+        | map(.value + {place: (if $n == 1 then "only" elif .key == 0 then "last" else "earlier" end)}))
+    | add | sort_by(-.t) | .[] | .id, .state, .created_at, .finished_at, .execution_dir, .place' "$tmp/list" ||
     unsure "koto's list of this session's runs can't be read"
   mv "$tmp/out" "$tmp/runs" || unsure "koto's list of this session's runs can't be read"
-  word jq '[.sessions[] | select(.kind != "anchor" and .kind != "anchor-close" and .parent_workflow == null) | .execution_dir]
-    | unique | length' "$tmp/list" || unsure "koto's list of this session's runs can't be read"
-  folders=$out
+  word jq '[.sessions[] | select(.kind != "anchor" and .kind != "anchor-close" and .parent_workflow == null)] | length' "$tmp/list" ||
+    unsure "koto's list of this session's runs can't be read"
+  ran_here=$out
 
-  true >"$tmp/ask" || unsure "the temporary folder can't be written to"
+  { true >"$tmp/ask" && true >"$tmp/later"; } || unsure "the temporary folder can't be written to"
   which=last
   latest=
   merged_at=
   looked=0
   asks=0
-  while IFS= read -r name && IFS= read -r ending && IFS= read -r began && IFS= read -r ended_at && IFS= read -r dir; do
+  while IFS= read -r name && IFS= read -r ending && IFS= read -r began && IFS= read -r ended_at && IFS= read -r dir && IFS= read -r place; do
     latest=${latest:-$ended_at}
     looked=$((looked + 1))
-    case $ending in
-    done)
+    [ "$place" = only ] || branch_of "$name"
+    case $place:$ending in
+    earlier:*) earlier_run ;;
+    *:done)
       last_result "$name" "$ending"
+      owes_nothing "$name"
       if [ "$named_pr" = none ]; then
         [ "$which" != last ] || unfinished "its last koto run opened no pull request"
       else
         ask_about "done" "${named_pr%"#"*}" "#${named_pr#*"#"}" none
       fi
       ;;
-    done_blocked)
+    *:done_blocked)
       last_result "$name" "$ending"
+      owes_nothing "$name"
       case " $checking " in
       *" $before "*) ;;
       *) unfinished "its koto run $name was blocked before its change was checked" ;;
@@ -160,8 +219,10 @@ ended_by_itself() {
     *) unfinished "its koto run $name ended as $ending" ;;
     esac
     which=other
+    [ "$place" != only ] && [ -n "$on_branch" ] || continue
+    printf '%s\t%s\n' "$dir" "$on_branch" >>"$tmp/later" || unsure "the temporary folder can't be written to"
   done <"$tmp/runs"
-  [ "$looked" = "$folders" ] && [ "$asks" -gt 0 ] || unsure "koto's list of this session's runs can't be read"
+  [ "$looked" = "$ran_here" ] && [ "$asks" -gt 0 ] || unsure "koto's list of this session's runs can't be read"
   rested "$latest"
 }
 
@@ -201,6 +262,7 @@ merged_since() {
   run gh api graphql -f "query=$out" || unsure "GitHub can't be asked about its pull requests"
   # For a finished run, the pull request it named counts whenever it was merged.
   # For a blocked one, only a merge of its own last commit after it began does.
+  # What an earlier run's folder has checked out is no longer that run's.
   # shellcheck disable=SC2016
   word jq -rs --rawfile ask "$tmp/ask" "$jq_time"'
     ($ask | split("\n") | map(select(. != "") | split("\t"))) as $ask
@@ -215,7 +277,7 @@ merged_since() {
             map(select(.state == "MERGED") | .mergedAt |= t)
             | if $a[1] == "blocked" then
                 map(select(.headRefOid == $a[5] and (.isCrossRepository | not) and .mergedAt > ($a[2] | t))) else . end
-            | if length > 0 then {t: (map(.mergedAt) | max)} elif $a[1] == "blocked" then {no: "unmerged"}
+            | if length > 0 then {t: (map(.mergedAt) | max)} elif $a[1] == "blocked" or $a[1] == "merge" then {no: "unmerged"}
               elif $a[6] == "no" then {no: "closed"} else {no: "waits"} end end
         | . + {last: ($a[0] == "last")}
         | if .t != null and $a[6] != "no" then

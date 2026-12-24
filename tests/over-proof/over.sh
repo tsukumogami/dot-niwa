@@ -12,7 +12,7 @@
 #   last  asked by before-remove.sh right before niwa removes a session that
 #         late called finished: what over asks, and open questions, once more
 #         and from this machine's own copy, which takes a moment.
-#   full  the same as late whether or not removal is switched on, for
+#   full  the same as late, also while removal is switched off, for
 #         finished-list.sh. niwa never runs it.
 #   automatic
 #         the same as full, as if the switch file had the line `automatic`.
@@ -29,11 +29,14 @@
 # `niwa retire`, and a manager may always retire a worker. Every path to 0
 # passes every check, and there is one of them, at the end of this file.
 #
-# The switch is the file ~/.config/tsukumogami/remove-finished-sessions. No
-# file means off. Its first line is `on`; each further line is `koto <version>`,
-# the oldest koto that may be used, without which nothing is removed;
-# `automatic`, which also turns automatic.sh on; or `keep <session name>`. Any
-# other line makes the answer 2 for every session.
+# The switch is the file ~/.config/tsukumogami/remove-finished-sessions. Its
+# first line is `on` or `off`; each further line is `koto <version>`, the oldest
+# koto that may be used, without which nothing is removed; `automatic`, which
+# also turns automatic.sh on; or `keep <session name>`. Any other line makes the
+# answer 2 for every session. No file means off too. While it's off, over, late
+# and last answer 2 before they look at any session. Without the file, full and
+# automatic do so as well, because it holds the keep list: a session on that
+# list isn't opened in any mode, only niwa's own records of it are read.
 # docs/finished-sessions.md describes all of this.
 #
 # Needs jq and koto, and for late and full git and gh. Runs under any POSIX
@@ -70,7 +73,7 @@ state=$HOME/.local/state/tsukumogami/over
 pass_secs=3 # for all the questions of one pass together
 pass_gap=35 # seconds after which a question belongs to a new pass
 answering=
-switched=off
+switched=
 auto=
 [ "$mode" != automatic ] || auto=yes
 tmp=
@@ -85,10 +88,6 @@ finish() {
   [ -z "$tmp" ] || rm -rf "$tmp"
   if [ -n "$answering" ] && [ "$1" != 0 ]; then
     { mkdir -p "$state/answers" && printf '%s\n' "$2" >"$state/answers/$unit"; } 2>/dev/null
-  fi
-  if [ "$switched" = off ] && [ "$mode" = over ]; then
-    printf 'not switched on here: %s\n' "$2"
-    exit 2
   fi
   printf '%s\n' "$2"
   exit "$1"
@@ -136,25 +135,6 @@ word() {
   [ "$rc" = 0 ] && line "$tmp/word"
 }
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/niwa-over.XXXXXX" 2>/dev/null) || {
-  tmp=
-  unsure "no temporary folder could be made"
-}
-main=$$
-# watch: stops this script after $limit seconds from now.
-watch() {
-  [ -z "$dog" ] || kill "$dog" 2>/dev/null
-  (
-    sleep "$limit" &
-    nap=$!
-    trap 'kill "$nap" 2>/dev/null; exit 0' TERM
-    wait "$nap"
-    kill -TERM "$main" 2>/dev/null
-  ) >/dev/null 2>&1 </dev/null &
-  dog=$!
-}
-watch
-
 # --- The switch ---
 
 # plain_version TEXT: three numbers with dots between them, and no more.
@@ -176,7 +156,7 @@ if [ -L "$switch" ] || [ -e "$switch" ]; then
   while IFS= read -r line; do
     n=$((n + 1))
     if [ "$n" = 1 ]; then
-      [ "$line" = on ] || unsure "line 1 of the file that switches removal on isn't the word on"
+      case $line in on | off) switched=$line ;; *) unsure "line 1 of the file that switches removal on isn't on or off" ;; esac
       continue
     fi
     if [ "$line" = automatic ]; then
@@ -200,13 +180,35 @@ if [ -L "$switch" ] || [ -e "$switch" ]; then
   done <"$switch"
   [ -z "$line" ] || unsure "the last line of the file that switches removal on has no line end, so it may be cut off"
   [ "$n" -gt 0 ] || unsure "the file that switches removal on is empty"
-  switched=on
 elif [ -e "${switch%/*}" ] && [ ! -x "${switch%/*}" ]; then
   unsure "the folder of the file that switches removal on can't be read"
-elif [ "$mode" = late ] || [ "$mode" = last ]; then
-  # It was on when the session was marked and has been switched off since.
-  finish 2 "not switched on here: removing finished sessions was switched off again"
 fi
+case $switched:$mode in
+on:* | off:full | off:automatic) ;;
+# It was on when the session was marked and has been switched off since.
+*:late | *:last) finish 2 "not switched on here: removing finished sessions was switched off again" ;;
+*:over) finish 2 "not switched on here: removing finished sessions is switched off" ;;
+*) unsure "there's no file with this machine's keep list" ;;
+esac
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/niwa-over.XXXXXX" 2>/dev/null) || {
+  tmp=
+  unsure "no temporary folder could be made"
+}
+main=$$
+# watch: stops this script after $limit seconds from now.
+watch() {
+  [ -z "$dog" ] || kill "$dog" 2>/dev/null
+  (
+    sleep "$limit" &
+    nap=$!
+    trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+    wait "$nap"
+    kill -TERM "$main" 2>/dev/null
+  ) >/dev/null 2>&1 </dev/null &
+  dog=$!
+}
+watch
 
 # --- The time one pass may take ---
 
@@ -892,13 +894,11 @@ named() {
 
 # --- One session ---
 
-# check ID: returns only when nothing speaks against removing the session.
-# How it was found finished is left in $how.
-check() {
+# who ID: who started the session, and as what, and whether the keep list names
+# it. Reads niwa's records only, never a file of the session's own.
+who() {
   id=$1
   [ "$(printf '%s\n' "$id" | grep -E "$uuid")" = "$id" ] || unsure "niwa named a session by something that isn't an id"
-
-  # Who started it, and as what.
   # shellcheck disable=SC2016
   word jq -rs --arg id "$id" --arg p "$inst" --arg u "$uuid" '
     if length != 1 or (.[0] | type) != "object" then error("odd") else .[0] end
@@ -910,14 +910,16 @@ check() {
       elif (.parent_session_id // "") == "" then "noparent"
       elif (.dispatch_role // "worker") != "worker" or (.parent_session_id | type != "string" or (test($u) | not))
         then error("odd")
-      elif (.dispatch_id | type == "string" and test($u)) then .dispatch_id
+      elif (.dispatch_id | type == "string" and test($u))
+        then .dispatch_id + " " + (.session_name // "" | if test("^[A-Za-z0-9._+-]*$") then . else error("odd") end)
       else error("odd") end' ".niwa/sessions/$id.json" || unsure "niwa's record of this session can't be read"
   case $out in
   person) kept "niwa's dispatch didn't start this session, so a person may have" ;;
   noparent) kept "no session is recorded as having started this one, so a person may have" ;;
   coordinator) kept "a director or manager is never removed automatically" ;;
   esac
-  launch=.niwa-launch/$out.json
+  also_named=${out#* }
+  launch=.niwa-launch/${out%% *}.json
   # shellcheck disable=SC2016
   word jq -rs --arg id "$id" '
     if length != 1 or .[0].schema != "niwa.launch/v1" or .[0].session_id != $id then error("odd") else .[0] end
@@ -937,9 +939,15 @@ check() {
   if [ -n "$keeps" ]; then
     [ -n "$sname" ] || unsure "this session's name isn't recorded, so the keep list can't be checked"
     for k in $keeps; do
-      if [ "$k" = "$sname" ] || [ "$k" = "${inst##*/}" ]; then kept "this machine's keep list names it"; fi
+      case $k in "$sname" | "$also_named" | "${inst##*/}") kept "this machine's keep list names it" ;; esac
     done
   fi
+}
+
+# check ID: returns only when nothing speaks against removing the session.
+# How it was found finished is left in $how.
+check() {
+  id=$1
   started_none "$id"
 
   # How it stopped.
@@ -1002,7 +1010,7 @@ check() {
     how=$how$waited
   fi
   # shellcheck disable=SC2154
-  [ -z "$answered" ] || seen="$seen$id $active $told $answered $latest $merged_at $folders;"
+  [ -z "$answered" ] || seen="$seen$id $active $told $answered $latest $merged_at $ran_here;"
   if [ "$how" = "its koto request is closed" ] && [ "$merged" = 0 ]; then
     unfinished "its koto request is closed, but no pull request of its branches was merged"
   fi
@@ -1010,6 +1018,9 @@ check() {
 
 how=
 seen=
+# All of an instance's sessions first: one that the keep list names keeps the
+# others too, before any of them is opened.
+for id in $ids; do who "$id"; done
 for id in $ids; do check "$id"; done
 [ -n "$how" ] || unsure "niwa named no session"
 koto_is_new

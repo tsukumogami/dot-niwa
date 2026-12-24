@@ -8,6 +8,12 @@
 # terminal that has koto's settings and a GitHub sign-in: it asks what over.sh
 # asks right before a removal, open questions and pull requests included.
 #
+# The switch file has to be there first, with `off` as its first line, because it
+# holds the keep list: a session on that list isn't opened. A name there that no
+# session on this machine has may be a typing error, so the listing stops before
+# it opens any. For that it looks at the names in niwa's records of every
+# workspace that niwa's own config file lists.
+#
 # With --read-only it leaves this machine as it was: some of koto's reads
 # refresh koto's own files, so those use this machine's copy instead. It then
 # needs none of this workspace's files but over.sh and automatic.sh beside it,
@@ -20,7 +26,7 @@ export LC_ALL
 PATH="$PATH:$HOME/.tsuku/tools/current:$HOME/.tsuku/bin"
 
 stop() {
-  echo "finished-list.sh: $1" >&2
+  printf 'finished-list.sh: %s\n' "$1" >&2
   exit 1
 }
 
@@ -42,6 +48,15 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/finished-list.XXXXXX") || stop "no temporary fo
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' TERM INT HUP
 
+switch=$HOME/.config/tsukumogami/remove-finished-sessions
+if [ ! -e "$switch" ] && [ ! -L "$switch" ]; then
+  # shellcheck disable=SC2016
+  stop 'nothing was looked at, because this machine has no keep list yet; write it with these two commands, with one line "keep <name>" for each session that nobody may open:
+  mkdir -p ~/.config/tsukumogami
+  printf "off\nkeep <name>\n" >~/.config/tsukumogami/remove-finished-sessions
+It says off, so nothing is removed. Without such a session, leave the keep line out.'
+fi
+
 # One session for each instance: its path, its sessions' ids and the name to
 # show. niwa isn't asked, because most of its commands start its watcher.
 set -- .niwa/sessions/*.json
@@ -55,6 +70,60 @@ jq -rs --argjson n "$#" '
   stop "niwa's session records can't be read"
 units=
 read -r units <"$tmp/units"
+
+# names FOLDER: adds the names of a workspace's sessions to $tmp/names, from
+# niwa's records of them. A workspace that's gone, or has no records, has none.
+names() {
+  [ -e "$1/.niwa/sessions" ] || {
+    # Not there, or in a folder that can't be read?
+    up=$1/.niwa/sessions
+    while [ ! -e "$up" ] && [ -n "$up" ]; do up=${up%/*}; done
+    [ -x "${up:-/}" ]
+    return
+  }
+  [ -r "$1/.niwa/sessions" ] && [ -x "$1/.niwa/sessions" ] || return 1
+  set -- "$1"/.niwa/sessions/*.json
+  [ -e "$1" ] || return 0
+  jq -rs --argjson n "$#" 'if length != $n then error("odd") else .[] end
+    | (.session_name // empty), (.instance_path | rtrimstr("/") | sub(".*/"; ""))' "$@" >>"$tmp/names" 2>/dev/null
+}
+# unmatched: the names of the keep list that no session found so far has.
+unmatched() {
+  while IFS= read -r k; do
+    grep -qxF -e "$k" "$tmp/names" || printf '%s\n' "$k"
+  done <"$tmp/keeps" >"$tmp/missing" || stop "the temporary folder can't be written to"
+}
+# A line that over.sh can't read stops it for every session, before it opens one.
+if [ -f "$switch" ] && [ -r "$switch" ]; then
+  sed -n 's/^keep \([A-Za-z0-9._+-]\{1,\}\)$/\1/p' "$switch" >"$tmp/keeps" && true >"$tmp/names" || stop "the keep list can't be read"
+  names . || stop "niwa's session records can't be read"
+  unmatched
+  if [ -s "$tmp/missing" ]; then
+    # The keep list is the machine's, so the name may belong to another
+    # workspace. That config file can hold more than paths: only those are kept.
+    elsewhere=known
+    config=${XDG_CONFIG_HOME:-$HOME/.config}/niwa/config.toml
+    # shellcheck disable=SC2016
+    jq -Rnr 'reduce inputs as $l ({n: 0, roots: []};
+        if $l | test("^\\s*\\[") then
+          .in = ($l | test("^\\s*\\[registry\\.([A-Za-z0-9_-]+|\"[^\"\\\\]*\")\\]\\s*$"))
+          | if .in then .n += 1
+            elif ($l | test("registry")) and ($l | test("^\\s*\\[registry\\]\\s*$") | not) then error("odd") else . end
+        elif .in and ($l | test("^\\s*root\\s*=")) then
+          .roots += [($l | capture("^\\s*root\\s*=\\s*\"(?<p>/[^\"\\\\]*)\"\\s*$") | .p) // error("odd")]
+        elif $l | test("^\\s*[\"\u0027]?registry") then error("odd") else . end)
+      | if .n == 0 or .n != (.roots | length) then error("odd") else .roots[] end' <"$config" >"$tmp/roots" 2>/dev/null || elsewhere=
+    while [ -n "$elsewhere" ] && IFS= read -r root; do
+      names "$root" || elsewhere=
+    done <"$tmp/roots"
+    unmatched
+    list=$(tr '\n' ' ' <"$tmp/missing" | sed 's/ $//; s/ /, /g')
+    fix="correct the name in $switch, or delete the line if that session is gone"
+    [ -z "$list" ] || [ -n "$elsewhere" ] ||
+      stop "nothing was looked at: the keep list names $list, which no session of this workspace has, and it can't be told whether one in another workspace on this machine has it; $fix"
+    [ -z "$list" ] || stop "nothing was looked at: the keep list names $list, but no session on this machine has that name; $fix"
+  fi
+fi
 
 # Claude Code keeps one file for each running session. A session that runs is in
 # use, also between two turns, and niwa never removes it.
@@ -185,14 +254,13 @@ while IFS= read -r path; do
 done <"$tmp/units"
 [ "$shown" = "$units" ] || stop "niwa has records of $units instances, but only $shown could be looked at"
 
-switch=$HOME/.config/tsukumogami/remove-finished-sessions
-if [ ! -e "$switch" ] && [ ! -L "$switch" ]; then
-  echo "Removing finished sessions is switched off on this machine. Nothing below will be removed."
-elif [ -f "$switch" ] && [ "$(head -n 1 "$switch" 2>/dev/null)" = on ]; then
-  echo "Removing finished sessions is switched on on this machine."
-else
-  echo "The file that switches removal on can't be read, so nothing will be removed."
-fi
+first=
+{ [ ! -f "$switch" ] || read -r first <"$switch"; } 2>/dev/null
+case $first in
+off) echo "Removing finished sessions is switched off on this machine. Nothing below will be removed." ;;
+on) echo "Removing finished sessions is switched on on this machine." ;;
+*) echo "The file that switches removal on can't be read, so nothing will be removed." ;;
+esac
 [ -s "$tmp/go" ] && what="some sessions below stay" || what="nothing is removed"
 if [ -s "$tmp/unread.fields" ]; then
   echo
@@ -229,13 +297,4 @@ group "Stays" "$tmp/stay"
 group "Couldn't check" "$tmp/unsure"
 group "In use, between turns" "$tmp/between"
 group "In use, working" "$tmp/working"
-
-# A name in the keep list that matches no session is probably a typing error.
-if [ -f "$switch" ] && [ -r "$switch" ]; then
-  # shellcheck disable=SC2016
-  jq -r '.session_name // empty, .instance_name // empty' .niwa/sessions/*.json >"$tmp/names" 2>/dev/null
-  sed -n 's/^keep //p' "$switch" | while IFS= read -r k; do
-    grep -qxF -e "$k" "$tmp/names" || printf '\nThe keep list names %s, but no session here has that name.\n' "$k"
-  done
-fi
 }
