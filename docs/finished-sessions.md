@@ -75,7 +75,11 @@ keep worker_two
   records when it's asked something, those of kept sessions included.
 - `automatic`, on a line of its own, lets a session count as finished without
   anybody's word. See [the automatic rule](#the-automatic-rule). Before you add
-  it, look at a fresh listing with the keep list in place.
+  it:
+  1. Have every manager on the machine go through its resting workers once, and
+     record its keep word for each one that still owes something. See
+     [workers that still owe something](#workers-that-still-owe-something).
+  2. Look at a fresh listing with the keep list in place.
 
 If the file can't be read, or holds a line that isn't one of these, no session
 is removed, and the listing says which line it is. The last line needs its line
@@ -184,6 +188,25 @@ there.
 
 The word "finished" isn't enough while a koto run in the worker's instance is
 open. End the run, or give it up with `koto cancel <run>`.
+
+### Workers that still owe something
+
+A worker whose last run ended as `done` looks finished to the scripts, even if
+it still owes something. They read the fields of a result that are made for
+that, not its free text. Say a worker's result reads "done", and its text says
+that one of the two clauses it was to check hasn't been checked. Only its manager
+knows that the worker isn't finished.
+
+So before `automatic` goes into the switch file, every manager goes through its
+resting workers once, and records its keep word for each one that still owes
+something:
+
+```
+sh <workspace>/.niwa/answers/finished.sh --keep worker_one
+```
+
+With `on` alone, this step isn't needed. A worker then counts as finished only
+after somebody called it finished or closed its koto request as resolved.
 
 ## What counts as finished
 
