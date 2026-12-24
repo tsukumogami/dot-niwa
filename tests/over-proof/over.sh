@@ -404,7 +404,7 @@ none_imported() {
   mv "$tmp/out" "$tmp/run-list" || unsure "koto's list of this session's runs can't be read"
   run jq -rs '
     if length != 1 or (.[0].sessions | type) != "array" then error("odd") else .[0].sessions end
-    | (.[] | select(.kind != "anchor" and .kind != "anchor-close") | .id
+    | (.[] | .id
       | if type == "string" and test("^[A-Za-z0-9_-][A-Za-z0-9._-]*$") then . else error("odd") end), "."' "$tmp/run-list" ||
     unsure "koto's list of this session's runs can't be read"
   mv "$tmp/out" "$tmp/run-names" || unsure "koto's list of this session's runs can't be read"
@@ -420,6 +420,43 @@ none_imported() {
       kept "one of its koto runs was brought here from another machine, so it's kept"
   done <"$tmp/run-names"
   [ "$name" = . ] || unsure "koto's list of this session's runs can't be read"
+}
+
+# none_copied: no koto run on this machine says that it's a copy of one of this
+# session's runs. Only the copy says so, in a small file of its own, so that
+# file is looked for in every run, whoever's it is. Nothing but the name in it is
+# read, and that's never printed. One that can't be read may name this session.
+# Comes after none_imported, which leaves this session's runs in $tmp/run-list.
+none_copied() {
+  # The file in $tmp comes last: without it, some may be missing.
+  end=$tmp/imported-from.end
+  : >"$end"
+  run find -L "${KOTO_HOME:-$HOME/.koto}/sessions" "$end" -maxdepth 4 \
+    \( -path '*/ctx/koto/imported-from' -o -name imported-from.end \) -print || {
+    IFS= read -r why 2>/dev/null <"$tmp/err" || why=
+    unsure "koto's runs can't all be searched: $why"
+  }
+  set --
+  file=
+  while IFS= read -r file && [ "$file" != "$end" ]; do set -- "$@" "$file"; done <"$tmp/out"
+  [ "$file" = "$end" ] || unsure "koto's runs can't all be searched for copies of this session's"
+  [ $# -gt 0 ] || return 0
+  copied_from $# "$@" || {
+    for file; do copied_from 1 "$file" || unsure "can't read $file"; done
+    unsure "it can't be read which koto runs are copies of others"
+  }
+  [ "$out" = no ] || kept "a koto run is a copy of one of its runs, so it's kept"
+}
+# copied_from N FILE...: whether one of these N files names a run of this
+# session, as yes or no in $out. Fails if one of them can't be read.
+copied_from() {
+  n=$1
+  shift
+  # shellcheck disable=SC2016
+  word jq -rs --argjson n "$n" --slurpfile list "$tmp/run-list" '
+    if length != $n or any(.[]; type != "object" or (.from_session | type) != "string" or .from_session == "") then error("odd") else . end
+    | if any(.[]; .from_session | IN($list[0].sessions[].id)) then "yes" else "no" end' "$@" &&
+    case $out in yes | no) ;; *) return 1 ;; esac
 }
 
 # after TIME: TIME is a UTC time, and later than the last prompt.
@@ -930,11 +967,10 @@ who() {
        elif (.dispatch_role // "worker") != "worker" then "norole"
        else "worker" end) + " " + $n' "$launch" || unsure "niwa's record of how this session was started can't be read"
   sname=${out#* }
-  case ${out%% *} in
+  starter=${out%% *}
+  case $starter in
   person) kept "a person started this session" ;;
   coordinator) kept "a director or manager is never removed automatically" ;;
-  nobody) unsure "it isn't recorded who started this session" ;;
-  norole) unsure "niwa recorded an unknown role for this session" ;;
   esac
   if [ -n "$keeps" ]; then
     [ -n "$sname" ] || unsure "this session's name isn't recorded, so the keep list can't be checked"
@@ -942,6 +978,10 @@ who() {
       case $k in "$sname" | "$also_named" | "${inst##*/}") kept "this machine's keep list names it" ;; esac
     done
   fi
+  case $starter in
+  nobody) unsure "it isn't recorded who started this session" ;;
+  norole) unsure "niwa recorded an unknown role for this session" ;;
+  esac
 }
 
 # check ID: returns only when nothing speaks against removing the session.
@@ -998,6 +1038,7 @@ check() {
     ;;
   esac
   none_imported
+  none_copied
   quiet "$id"
   nothing_mounted
   [ "$mode" != over ] || return 0
