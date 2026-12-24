@@ -286,19 +286,23 @@ the line, it isn't read. The hours are at the top of `over.sh`, and nowhere else
 
 ### When a finished session goes
 
-A finished session goes at the first new dispatch or `niwa create` that comes
-more than about 8 hours after its last turn, because Claude Code ends its program
-only then. Any new message starts the 8 hours again. A session that's pinned,
-open in a terminal, or still has a monitor, a scheduled wake-up or a subagent
-running stays until that ends. `niwa stop` makes it sooner; the six quiet hours
-of the automatic rule still apply.
+A finished session goes at the first new dispatch or `niwa create` after Claude
+Code has ended its program. That's usually 8 hours after its last turn, sooner
+when the machine is short of memory. Any new message starts the 8 hours again. A
+session that's pinned, open in a terminal, or still has a monitor, a scheduled
+wake-up or a subagent running stays until that ends.
 
-About 8 hours was measured on one machine with the Claude Code version of
+How long it waits after that depends on how it came to count as finished. A
+session whose request is closed, or that its manager called finished, can go
+within minutes once its program has ended. With the line `automatic`, a session
+that nobody called finished goes too, but only after six quiet hours, or 24 when
+its koto request was never closed. Every other condition above still holds.
+
+About 8 hours was measured on two machines with the Claude Code version of
 December 2026; a later version may change it.
 
 A manager who knows that a worker is finished can make it sooner with
-`niwa stop`, but doesn't have to. Under the automatic rule the worker then goes
-after the quiet hours.
+`niwa stop`, but doesn't have to. The quiet hours still apply.
 
 ## How it runs
 
