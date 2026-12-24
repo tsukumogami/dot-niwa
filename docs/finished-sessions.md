@@ -432,6 +432,8 @@ removes by hand goes without a copy, as before.
 - **A changed workspace config** makes sessions wait 10 minutes more. When
   `niwa dispatch` takes the change over, niwa writes its session records anew.
 - **A koto run or request that only another machine knows** isn't seen.
+- **If a koto run's log is gone,** nothing here can tell that the run existed; the
+  session is judged by its other runs.
 - **A take-back whose record is missing altogether** isn't noticed: koto still
   counts the word then, and says nothing about it. So `finished.sh --undo` looks
   again after it has written, and says so if the word still counts.
