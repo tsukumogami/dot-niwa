@@ -27,8 +27,16 @@ session holding a commit that only git's logs remember, for example one left
 behind by `git reset`. The scripts don't check the version.
 
 The switch is one file on the machine:
-`~/.config/tsukumogami/remove-finished-sessions`. Without it, nothing is removed
-by this. Its form:
+`~/.config/tsukumogami/remove-finished-sessions`. It holds the machine's keep
+list as well, so write it with `off` first, name the sessions that nobody may
+open, and [look at the listing](#looking-before-anything-goes):
+
+```
+mkdir -p ~/.config/tsukumogami
+printf 'off\nkeep worker_two\n' >~/.config/tsukumogami/remove-finished-sessions
+```
+
+Then change the first line. The whole form:
 
 ```
 on
@@ -36,7 +44,9 @@ koto <version>
 keep worker_two
 ```
 
-- The first line is the word `on`.
+- The first line is `on` or `off`. With `off`, nothing is removed and no session
+  is looked at when niwa asks. The other lines are read all the same, for the
+  listing.
 - `koto <version>` is the oldest koto that may be used here. Without this line,
   or with an older koto on the machine, nothing is removed. Write the first
   release that holds all of these fixes:
@@ -55,15 +65,18 @@ keep worker_two
   release.
 - `keep <session name>` keeps that session, whatever else is recorded about it.
   Write the exact name, one session on each line. The keep list wins over
-  everything.
+  everything, and it counts with `off` too: nothing in such a session's
+  transcript, job folder or instance is opened, only niwa's own records of it.
 - `automatic`, on a line of its own, lets a session count as finished without
   anybody's word. See [the automatic rule](#the-automatic-rule). Before you add
   it, look at a fresh listing with the keep list in place.
 
 If the file can't be read, or holds a line that isn't one of these, no session
 is removed, and the listing says which line it is. The last line needs its line
-end too, because without one it may be cut off. To switch it off, delete the
-file.
+end too, because without one it may be cut off.
+
+To switch it off, write `off` in the first line. Without the file it's off as
+well, but deleting it throws the keep list away.
 
 ## Looking before anything goes
 
@@ -72,7 +85,8 @@ sh <workspace>/.niwa/answers/finished-list.sh
 ```
 
 This prints every session of the workspace with the reason why it would go or
-stay, and it changes nothing. It works with the switch off too. The groups:
+stay, and it changes nothing. It works with `off` too, but not without the file,
+because it would then open sessions that belong on the keep list. The groups:
 
 - **Would go**, with the switch file as it is.
 - **Would go with the line automatic too.**
@@ -98,9 +112,15 @@ has looked at what the field means and added it to `over.sh`.
 
 The listing asks koto and GitHub, so run it from a session or terminal that is
 signed in to both. niwa makes its own checks afterwards and may keep some of the
-sessions marked `remove`. A name on the keep list that matches no session is
-reported at the end, because it may be a typing mistake. `niwa list` shows the
-answer niwa itself got the last time it asked.
+sessions marked `remove`. `niwa list` shows the answer niwa itself got the last
+time it asked. While removal is off, it shows no reasons; the listing does.
+
+If the keep list has a name that no session on the machine has, the listing
+names it and stops before it opens anything, because it may be a typing mistake.
+Correct the name, or delete the line if the session is gone. For this it reads
+the session names in every workspace that niwa's config file lists, and it stops
+as well if it can't. Removals don't stop for such a name: otherwise one kept
+session that somebody cleaned up by hand would end them all, unnoticed.
 
 Questions raised on another machine, and sessions started there, aren't seen
 here. See [the limits](#limits).
@@ -115,9 +135,10 @@ and run:
 sh <folder>/finished-list.sh --read-only <workspace>
 ```
 
-It needs no switch file, and it writes nothing on the machine but temporary files
-that it removes again. koto refreshes its own files on some reads, so those are
-answered from the machine's own copy instead.
+It needs the switch file with `off` and the keep list, like the listing above. It
+writes nothing on the machine but temporary files that it removes again. koto
+refreshes its own files on some reads, so those are answered from the machine's
+own copy instead.
 
 ## Calling a session finished
 
@@ -203,20 +224,29 @@ paused or stopped early, keeps the session, with `automatic` on too.
 With the line `automatic`, a session also counts as finished when its records
 show it by themselves:
 
-- Every koto run in its instance has ended. In each folder the last run counts,
-  and it ended as `done`, or as `done_blocked` in the way described below. A
-  cancelled run, or one with any other end, keeps the session.
-- No result of these runs names something that somebody still has to do. The
-  fields `waiting`, `question` and `next` are read for that, and any of them
-  that's filled keeps the session. The wording of the other fields isn't
-  searched. There's one exception: a run that only waited for a person to merge
-  its own pull request. Then `waiting` holds that pull request's full address and
-  `:human`, and nothing else. This counts as settled once the pull request is
-  merged; closed isn't enough. The listing then says "waited for a person to
-  merge", with the address and the day of the merge.
+- Every koto run in its instance has ended. The last one in each folder ended as
+  `done`, or as `done_blocked` in the way described below. If it was cancelled,
+  or ended in any other way, the session stays.
+- An earlier run in the same folder is settled by a later one there on the same
+  branch. koto notes a run's branch once the run has one. An earlier run that
+  isn't settled counts for itself:
+  - if it named a pull request and ended as `done`, that one mustn't be open;
+  - if it named one and ended in any other way, that one must be merged;
+  - if it named none and ended as `done`, its branch must still be there, so that
+    its pull requests can be looked up;
+  - anything else keeps the session, and so does a run whose branch koto didn't
+    note and that named no pull request.
+- No result of these runs names something that somebody still has to do, unless a
+  later run on the same branch settled it. The fields `waiting`, `question` and
+  `next` are read for that, and any of them that's filled keeps the session. The
+  wording of the other fields isn't searched. There's one exception: a run that
+  only waited for a person to merge its own pull request. Then `waiting` holds
+  that pull request's full address and `:human`, and nothing else. This counts as
+  settled once the pull request is merged; closed isn't enough. The listing then
+  says "waited for a person to merge", with the address and the day of the merge.
 - The last run has a pull request, and it was merged. A run without one keeps
   the session: koto's result has no field that says a run delivers none.
-- None of these pull requests is open.
+- No pull request that any of these runs named is open, settled or not.
 - For six hours no run ended, none of these pull requests was merged, the
   session did nothing, and nobody told it anything. A message it never answered
   keeps it, however old.
