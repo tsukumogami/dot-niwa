@@ -8,7 +8,8 @@
 #
 #   - every one of them has ended;
 #   - in each folder, the last run ended as done, or as done_blocked and the
-#     pull request of the branch checked out there merged afterwards. An
+#     pull request of the branch checked out there merged afterwards. The
+#     default branch and a pull request from a fork don't count. An
 #     earlier run in the same folder is settled by that one;
 #   - the very last run has a pull request, and it was merged;
 #   - no pull request of any of these runs is open;
@@ -48,12 +49,18 @@ ended_by_itself() {
     | map(max_by(.t)) | sort_by(-.t) | .[] | .id, .state, .finished_at, .execution_dir' "$tmp/list" ||
     unsure "koto's list of this session's runs can't be read"
   mv "$tmp/out" "$tmp/runs" || unsure "koto's list of this session's runs can't be read"
+  word jq '[.sessions[] | select(.kind != "anchor" and .kind != "anchor-close" and .parent_workflow == null) | .execution_dir]
+    | unique | length' "$tmp/list" || unsure "koto's list of this session's runs can't be read"
+  folders=$out
 
-  : >"$tmp/ask"
+  true >"$tmp/ask" || unsure "the temporary folder can't be written to"
   which=last
   latest=
+  looked=0
+  asks=0
   while IFS= read -r name && IFS= read -r state && IFS= read -r ended_at && IFS= read -r dir; do
     latest=${latest:-$ended_at}
+    looked=$((looked + 1))
     case $state in
     done)
       ask_koto status "$name" || unsure "koto can't read this session's run $name"
@@ -65,26 +72,34 @@ ended_by_itself() {
       if [ "$out" = none ]; then
         [ "$which" != last ] || unfinished "its last koto run opened no pull request"
       else
-        printf '%s\t%s\t%s\n' "$which" "$ended_at" "$out" >>"$tmp/ask"
+        printf '%s\t%s\t%s\n' "$which" "$ended_at" "$out" >>"$tmp/ask" ||
+          unsure "the temporary folder can't be written to"
+        asks=$((asks + 1))
       fi
       ;;
     done_blocked)
       word git -C "$dir" rev-parse --absolute-git-dir || unsure "the folder of its koto run $name can't be read"
       g=$out
-      if ! read_git "$g" symbolic-ref -q --short HEAD || [ ! -s "$tmp/out" ]; then
+      if ! read_git "$g" symbolic-ref -q --short HEAD || ! line "$tmp/out"; then
         unsure "its koto run $name can't be matched with a pull request"
       fi
-      branch=$(cat "$tmp/out")
+      branch=$out
+      default_branch "$g"
+      if [ "$branch" = "$default" ]; then
+        unsure "its koto run $name can't be matched with a pull request"
+      fi
       word git --git-dir="$g" config --local --get remote.origin.url ||
         unsure "one of its repositories doesn't say where it comes from"
       slug_of "$out"
-      printf '%s\t%s\t%s\t%s\n' "$which" "$ended_at" "$slug" "$branch" >>"$tmp/ask"
+      printf '%s\t%s\t%s\t%s\n' "$which" "$ended_at" "$slug" "$branch" >>"$tmp/ask" ||
+        unsure "the temporary folder can't be written to"
+      asks=$((asks + 1))
       ;;
     *) unfinished "its koto run $name ended as $state" ;;
     esac
     which=other
   done <"$tmp/runs"
-  [ -s "$tmp/ask" ] || unsure "koto's list of this session's runs can't be read"
+  [ "$looked" = "$folders" ] && [ "$asks" -gt 0 ] || unsure "koto's list of this session's runs can't be read"
   rested "$latest"
   rested "$active"
 }
@@ -99,14 +114,14 @@ rested() {
 
 # merged_since: what GitHub knows about the lines of $tmp/ask.
 merged_since() {
-  count=$(wc -l <"$tmp/ask" | tr -d ' ')
-  [ "$count" -le 40 ] || unsure "it has more koto runs than can be looked up at once"
-  word jq -nRr '[inputs | split("\t")] | to_entries
+  [ "$asks" -le 40 ] || unsure "it has more koto runs than can be looked up at once"
+  # shellcheck disable=SC2016
+  word jq -nRr --argjson n "$asks" '[inputs | split("\t")] | if length != $n or any(.[]; length != 4) then error("odd") else to_entries end
     | "query{" + (map((.value[2] | split("/")) as $r
         | "r\(.key):repository(owner:\($r[0] | @json),name:\($r[1] | @json)){"
         + (if .value[3] | startswith("#") then "one:pullRequest(number:\(.value[3][1:])){state mergedAt}"
            else "merged:pullRequests(headRefName:\(.value[3] | @json),states:MERGED,first:20,"
-             + "orderBy:{field:UPDATED_AT,direction:DESC}){nodes{state mergedAt}}" end) + "}") | join(" ")) + "}"' \
+             + "orderBy:{field:UPDATED_AT,direction:DESC}){nodes{state mergedAt isCrossRepository}}" end) + "}") | join(" ")) + "}"' \
     "$tmp/ask" || unsure "its pull requests can't be looked up"
   run gh api graphql -f "query=$out" || unsure "GitHub can't be asked about its pull requests"
   # For a branch, only a merge after its run ended counts. For a pull request
@@ -121,6 +136,7 @@ merged_since() {
             .one | if .state == "MERGED" then {t: (.mergedAt | t)} elif .state == "CLOSED" then {no: "closed"}
               elif .state == "OPEN" then {no: "open"} else error("odd") end
           else .merged.nodes | if type != "array" then error("odd") else . end
+            | map(if .isCrossRepository | type != "boolean" then error("odd") else . end | select(.isCrossRepository | not))
             | map(if .state == "MERGED" then .mergedAt | t else error("odd") end | select(. > ($a[1] | t)))
             | if length > 0 then {t: max} else {no: "unmerged"} end end
         | . + {last: ($a[0] == "last")}]
@@ -134,3 +150,5 @@ merged_since() {
   esac
   rested "$out"
 }
+
+# The end of automatic.sh.
