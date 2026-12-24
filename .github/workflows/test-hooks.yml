@@ -125,7 +125,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45 # macOS takes a good 20
     steps:
       - uses: actions/checkout@v4
       - name: Show tool versions
