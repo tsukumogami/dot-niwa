@@ -41,7 +41,7 @@ C=44444444-4444-4444-8444-444444444444 # a session the worker may have started
 
 tools=$work/tools
 mkdir -p "$tools"
-for t in awk basename cat chmod cp cut date diff dirname env find git grep head jq ln ls mkdir mktemp mv rm rmdir sed sh sleep sort stat tail touch tr uniq wc; do
+for t in awk basename cat chmod cp cut date diff dirname env find git grep head jq ln ls mkdir mktemp mv rm rmdir sed sh sleep sort stat tail touch tr uname uniq wc; do
   p=$(command -v "$t") || {
     echo "FAIL: this test needs $t"
     exit 1
@@ -769,6 +769,49 @@ EOF
   over "its job folder is another session's" 2 "$unsure its job folder is another session's" 'edit "$state" ".sessionId = \"$C\""'
   over "its job folder can't be read" 2 "$unsure its job folder can't be read" 'echo "{" >"$state"'
   over "its job was never resumed" 0 "finished:" 'edit "$state" "del(.resumeSessionId)"'
+
+  # --- Something is mounted below what a removal deletes ---
+  # mounted LINE...: a Linux machine whose list of mounts is a usual one and
+  # these lines. The scripts read the list with jq, so that's what stands in.
+  mounted() {
+    its uname 'echo Linux'
+    {
+      printf '%s\n' '28 1 252:1 / / rw,relatime shared:1 - ext4 /dev/vda1 rw' '29 28 0:26 / /proc rw,nosuid shared:13 - proc proc rw'
+      for at in "$@"; do printf '%s\n' "90 28 252:1 /elsewhere $at rw,relatime shared:1 - ext4 /dev/vda1 rw"; done
+    } >"$work/mounts"
+    reads_mounts
+  }
+  reads_mounts() {
+    rm -f "$work/min/jq" # a link to the real one
+    printf '%s\n' '#!/bin/sh' "case \"\$*\" in */proc/self/mountinfo) exec '$tools/jq' \"\$1\" \"\$2\" \"\$3\" \"\$4\" \"\$5\" \"\$6\" \"\$7\" \"\$8\" '$work/mounts' ;; esac" \
+      "exec '$tools/jq' \"\$@\"" >"$work/min/jq"
+    chmod +x "$work/min/jq"
+  }
+  job=$home/.claude/jobs/11111111
+  below="kept: something is mounted at"
+  nolist="$unsure the list of what's mounted on this machine can't be read"
+  for m in over late last; do
+    mode_case "$m" "nothing is mounted below it" 0 "finished:" 'mounted'
+    mode_case "$m" "a mount below the job folder" 2 "$below $job/tmp/data; unmount it first" 'mounted "$job/tmp/data"'
+    mode_case "$m" "a mount below the instance" 2 "$below $inst/public/alpha/x; unmount it first" 'mounted "$inst/public/alpha/x"'
+    mode_case "$m" "the job folder itself is a mount" 2 "$below $job; unmount it first" 'mounted "$job"'
+    mode_case "$m" "the instance itself is a mount" 2 "$below $inst; unmount it first" 'mounted "$inst"'
+    mode_case "$m" "mounts at neighbours with similar names" 0 "finished:" 'mounted "${job}2" "$job-x/tmp" "${inst}2/a" "$root/other/unit/a" "${job%1}"'
+    mode_case "$m" "a mount with a space in its path" 2 "$below $job/tmp/my data; unmount it first" 'mounted "$job/tmp/my\\040data"'
+    mode_case "$m" "a mount with a tab and a backslash in its path" 2 "$below $inst/a?b\\c; unmount it first" 'mounted "$inst/a\\011b\\134c"'
+    mode_case "$m" "a mount in the middle of the list" 2 "$below $job/x;" 'mounted /a "$job/x" /b'
+    mode_case "$m" "the list of mounts isn't there" 2 "$nolist" 'mounted; rm "$work/mounts"'
+    mode_case "$m" "the list of mounts is empty" 2 "$nolist" 'mounted; : >"$work/mounts"'
+    mode_case "$m" "the list of mounts was cut off" 2 "$nolist" 'mounted; printf "91 28 252:1 / /ho" >>"$work/mounts"'
+    mode_case "$m" "a line of the list of mounts is odd" 2 "$nolist" 'mounted; echo "91 28 252:1" >>"$work/mounts"'
+    mode_case "$m" "macOS has no such list" 0 "finished:" 'mounted "$job/x"; its uname "echo Darwin"; rm "$work/mounts"; reads_mounts'
+    mode_case "$m" "another system without such a list" 2 "$nolist" 'mounted; its uname "echo Other"; rm "$work/mounts"; reads_mounts'
+    for how in 'exit 1' : 'printf Darw'; do
+      mode_case "$m" "it can't be told which system it is: $how" 2 "$unsure it can't be told which system this is" "its uname '$how'"
+    done
+  done
+  late "the job folder is reached through a link" 2 "$below $home/elsewhere/11111111/x;" \
+    'mv "$home/.claude/jobs" "$home/elsewhere"; ln -s "$home/elsewhere" "$home/.claude/jobs"; mounted "$home/elsewhere/11111111/x"'
 
   # --- A koto run that was brought here from another machine ---
   # brought ROUTE: its run r1 was, and ROUTE says that its work is finished.
@@ -2156,7 +2199,7 @@ without() {
 sweep() {
   mkdir -p "$work/shim" "$work/first"
   # The clock that ends a run after its time is left out, with its sleep.
-  for t in cat chmod cp cut date diff env find gh git grep head jq koto ls mkdir mktemp mv rm sed sh sort stat tail tr uniq wc; do
+  for t in cat chmod cp cut date diff env find gh git grep head jq koto ls mkdir mktemp mv rm sed sh sort stat tail tr uname uniq wc; do
     real=$stand/$t
     [ -e "$real" ] || real=$tools/$t
     [ -e "$real" ] || continue

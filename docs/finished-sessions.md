@@ -179,7 +179,11 @@ A session is removed only if all of this was read and holds:
    next passes takes the session. If one of the files is missing, or its time
    can't be read or lies in the future, the session stays. The same goes for a
    job folder that belongs to another session, or that went on under another id.
-9. Its notes were copied. See [notes](#notes).
+9. Nothing is mounted at or below its instance or its job folder. niwa can't
+   always tell such a folder from an ordinary one, and what's in it lives
+   elsewhere. Unmount it first; the listing says where it is. On macOS this
+   isn't looked at.
+10. Its notes were copied. See [notes](#notes).
 
 Then niwa's own checks follow, as for every removal. niwa keeps a session with
 uncommitted or untracked files, stashes, commits that exist nowhere else (the
