@@ -16,6 +16,10 @@ Two things to know first:
 
 ## Switching it on
 
+The machine needs niwa 0.69.0 or later (`niwa version`). Older versions remove a
+session holding a commit that only git's logs remember, for example one left
+behind by `git reset`. The scripts don't check the version.
+
 The switch is one file on the machine:
 `~/.config/tsukumogami/remove-finished-sessions`. Without it, nothing is removed
 by this. An example:
@@ -92,7 +96,12 @@ A session is removed only if all of this was read and holds:
 6. No question it raised, and none waiting for its answer, is open.
 7. No branch in its repositories has an open pull request. If it counts as
    finished because of a koto request, at least one has a merged one.
-8. Its notes were copied. See [notes](#notes).
+8. Its own files have been unchanged for 10 minutes, so that a scheduled copy of
+   these files can finish. They are `state.json` and `timeline.jsonl` in its job
+   folder, which a removal deletes, and niwa's record of the session. One of the
+   next passes takes the session. If one of the files is missing, or its time
+   can't be read or lies in the future, the session stays.
+9. Its notes were copied. See [notes](#notes).
 
 Then niwa's own checks follow, as for every removal. niwa keeps a session with
 uncommitted or untracked files, stashes, commits that exist nowhere else (the
@@ -140,14 +149,29 @@ niwa asks in two steps, because it hands credentials only to the second:
    late check then keeps it.
 
 The late check doesn't touch other removals. A person's or a manager's
-`niwa cleanup`, `niwa destroy` and `niwa retire` work as before. With the switch
-on, `niwa retire` refuses a session the over command called unfinished.
+`niwa cleanup`, `niwa destroy` and `niwa retire` work as before, with the switch
+on too.
 
-The over command stops by itself after 3 seconds, and niwa stops it after 5. If
-the records were too slow to read, it answers "couldn't check" at once for the
-next two minutes, so one slow disk doesn't cost each session its 3 seconds. niwa
-ends a whole pass after 30 seconds in any case. A session the late check kept is
-not looked at again for 15 minutes.
+### How long a dispatch waits
+
+`niwa dispatch` waits for the whole pass, so each part has a limit:
+
+- All questions to the over command in one pass share 3 seconds. A session that
+  misses out stays and is looked at in one of the next passes. Until each has
+  had its turn, the others repeat their last answer.
+- The late check of one session gives up after 10 seconds, or 16 with the notes,
+  and niwa stops it after 20. Eight seconds after the first late check of a
+  pass, no other one starts. A session the late check kept isn't looked at again
+  for 15 minutes.
+- niwa ends the checks of a pass after 30 seconds, whatever hangs. The late
+  checks are included.
+
+Those 30 seconds don't cover a deletion that's under way: niwa finishes it, and
+the dispatch waits. On a Linux machine with a fast disk, deleting an instance of
+1.2 GB and 76,000 files took about 1.1 seconds. Its files had just been written;
+a slow disk, or one that has to read everything first, wasn't measured. If a
+deletion is cut off half-way, niwa still lists the instance, and the next pass
+finishes it. The notes are copied before anything is deleted.
 
 ## Notes
 
@@ -173,7 +197,16 @@ removes by hand goes without a copy, as before.
   ([niwa#1819](https://github.com/tsukumogami/niwa/issues/1819)).
 - **Test repositories in a job folder** can keep a session. niwa counts a commit
   that was never pushed as work to be saved, in a throwaway repository too.
+- **An unpushed commit that changes nothing**, as `git commit --allow-empty`
+  makes, doesn't keep a session.
+- **A program that works outside the instance** doesn't keep a session, even if
+  it has one of the instance's files open or works in the job folder. It isn't
+  ended.
 - **A session without a record of who started it** stays.
+- **A session without a job folder**, or with `state.json` or `timeline.jsonl`
+  missing from it, is never removed by this. Clean it up by hand.
+- **A changed workspace config** makes sessions wait 10 minutes more. When
+  `niwa dispatch` takes the change over, niwa writes its session records anew.
 - **A koto run or request that only another machine knows** isn't seen.
 - **A removal can leave a job folder behind** when the session's own entry was
   already gone ([niwa#1822](https://github.com/tsukumogami/niwa/issues/1822)).

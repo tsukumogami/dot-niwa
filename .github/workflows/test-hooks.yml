@@ -117,11 +117,13 @@ jobs:
 
   # The scripts that decide whether a finished session may be removed. The test
   # runs them under this OS's sh and bash, on macOS bash 3.2 and the BSD tools.
+  # Unlike the other jobs it runs on macOS for a draft too: the scripts decide
+  # what gets deleted, and the two systems' tools differ.
   over:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
