@@ -1,0 +1,27 @@
+name: Removal scripts on macOS
+
+# Runs the removal scripts' cases once on macOS, before the scripts themselves
+# are in the branch they belong to. This branch is deleted afterwards.
+
+on:
+  push:
+    branches: [proof/over-macos]
+
+permissions:
+  contents: read
+
+jobs:
+  over:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show tool versions
+        run: |
+          sw_vers
+          /bin/bash --version | head -1
+          jq --version
+          ls -lL /bin/sh "$(command -v stat)" "$(command -v date)" "$(command -v awk)"
+          shasum -a 256 tests/over-proof/*.sh tests/over.test.sh
+      - name: Run the removal scripts' cases
+        run: /bin/bash tests/over.test.sh tests/over-proof
