@@ -10,9 +10,10 @@
 #   - in each folder, the last run ended as done, or as done_blocked and its
 #     pull request was merged, as below;
 #   - an earlier run in the same folder is settled by a later one there on the
-#     same branch. On another branch it counts for itself: it ended as done, and
-#     its pull request or its branch is still there to be asked about, or it
-#     ended otherwise and the pull request it named was merged. The branch is the
+#     same branch. Otherwise it counts only if it ended as done, and its pull
+#     request or its branch is still there to be asked about. Any other end keeps
+#     the session, also when its pull request was merged: its folder has moved
+#     on, so nobody can say whether that was all of its work. The branch is the
 #     one in koto's record of the run. A run whose branch koto didn't record
 #     matches no other;
 #   - no result of these runs names something that somebody still has to do,
@@ -107,9 +108,8 @@ earlier_run() {
     return 0
   fi
   owes_nothing "$name"
-  if [ "$named_pr" != none ]; then
-    if [ "$ending" = "done" ]; then kind=named; else kind=merge; fi
-    ask_about "$kind" "${named_pr%"#"*}" "#${named_pr#*"#"}" none
+  if [ "$ending" = "done" ] && [ "$named_pr" != none ]; then
+    ask_about named "${named_pr%"#"*}" "#${named_pr#*"#"}" none
     return 0
   fi
   [ -n "$on_branch" ] || unsure "koto didn't record the branch of its earlier run $name, which ended as $ending"
@@ -130,10 +130,10 @@ ask_about() {
 
 # ended_by_itself: the part this machine's own records answer. Leaves what to
 # ask GitHub in $tmp/ask, one line for each run that needs it: last or other;
-# done or blocked for the last run of a folder, and for an earlier one merge, if
-# its pull request has to be merged, or named, if it only mustn't be open; when
-# the run began, repository, # and a pull request's number or a branch, the
-# run's last commit or none, and whether it waits for the merge.
+# done or blocked for the last run of a folder, and named for an earlier one,
+# whose pull request only mustn't be open; when the run began, repository, # and
+# a pull request's number or a branch, the run's last commit or none, and whether
+# it waits for the merge.
 ended_by_itself() {
   ask_koto session list --execution-dir "$inst" || unsure "koto can't list the runs of this session"
   # shellcheck disable=SC2016
@@ -262,7 +262,6 @@ merged_since() {
   run gh api graphql -f "query=$out" || unsure "GitHub can't be asked about its pull requests"
   # For a finished run, the pull request it named counts whenever it was merged.
   # For a blocked one, only a merge of its own last commit after it began does.
-  # What an earlier run's folder has checked out is no longer that run's.
   # shellcheck disable=SC2016
   word jq -rs --rawfile ask "$tmp/ask" "$jq_time"'
     ($ask | split("\n") | map(select(. != "") | split("\t"))) as $ask
@@ -277,7 +276,7 @@ merged_since() {
             map(select(.state == "MERGED") | .mergedAt |= t)
             | if $a[1] == "blocked" then
                 map(select(.headRefOid == $a[5] and (.isCrossRepository | not) and .mergedAt > ($a[2] | t))) else . end
-            | if length > 0 then {t: (map(.mergedAt) | max)} elif $a[1] == "blocked" or $a[1] == "merge" then {no: "unmerged"}
+            | if length > 0 then {t: (map(.mergedAt) | max)} elif $a[1] == "blocked" then {no: "unmerged"}
               elif $a[6] == "no" then {no: "closed"} else {no: "waits"} end end
         | . + {last: ($a[0] == "last")}
         | if .t != null and $a[6] != "no" then
