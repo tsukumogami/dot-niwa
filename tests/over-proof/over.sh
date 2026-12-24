@@ -610,6 +610,31 @@ quiet() {
   [ "$out" = same ] || unsure "its job folder is another session's, or it went on under another id"
 }
 
+# nothing_mounted: nothing is mounted at or below the instance or the job
+# folder. niwa tells another file system by its device number, which a folder of
+# the same file system that's mounted there shares, so it would delete what's in
+# it, although that lives elsewhere. macOS has no such list and no such mounts.
+nothing_mounted() {
+  word uname -s || unsure "it can't be told which system this is"
+  [ "$out" != Darwin ] || return 0
+  word real_path "$inst" || unsure "its instance can't be opened"
+  real_inst=$out
+  word real_path "$job" || unsure "its job folder can't be opened"
+  # The fifth field is where something is mounted. The kernel writes a space, a
+  # tab, a line end and a backslash in it as three octal digits.
+  # shellcheck disable=SC2016
+  word jq -Rrs --arg a "$real_inst" --arg b "$out" '
+    if endswith("\n") then .[:-1] | split("\n") else error("odd") end
+    | map(split(" ")[4] // "" | if startswith("/") then . else error("odd") end
+        | gsub("\\\\(?<o>[0-7]{3})"; [.o | explode | map(. - 48) | .[0] * 64 + .[1] * 8 + .[2]] | implode))
+    | map(select(. == $a or . == $b or startswith($a + "/") or startswith($b + "/")))
+    | .[0] // "none" | gsub("[[:cntrl:]]"; "?") | .[:140]' /proc/self/mountinfo ||
+    unsure "the list of what's mounted on this machine can't be read"
+  [ "$out" = none ] || kept "something is mounted at $out; unmount it first"
+}
+# real_path FOLDER: where it really is, with no link in it.
+real_path() { cd -P "$1" >/dev/null && pwd -P; }
+
 # --- Open questions and pull requests: not in over mode ---
 
 no_questions() {
@@ -966,6 +991,7 @@ check() {
   esac
   none_imported
   quiet "$id"
+  nothing_mounted
   [ "$mode" != over ] || return 0
   no_questions "$id"
   [ "$mode" != last ] || return 0
