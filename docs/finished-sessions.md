@@ -252,14 +252,15 @@ show it by themselves:
 - No pull request that any of these runs named is open, settled or not.
 - For six hours no run ended, none of these pull requests was merged, the
   session did nothing, and nobody told it anything. A message it never answered
-  keeps it, however old.
+  keeps it, however old. The six hours alone aren't enough: the session must have
+  stopped too, which [takes longer](#when-a-finished-session-goes).
 
 When the last run in a folder ended as `done_blocked`, it counts if it was
 stopped while it verified its change or waited for the checks, and somebody then
-merged exactly what it had made. So the pull request belongs to the branch checked out in the run's
-folder, it was merged after the run began, and its last commit is the last
-commit there. A commit made after that keeps the session. The clone's default
-branch and a pull request from a fork don't count.
+merged exactly what it had made. So the pull request belongs to the branch
+checked out in the run's folder, it was merged after the run began, and its last
+commit is the last commit there. A commit made after that keeps the session. The
+clone's default branch and a pull request from a fork don't count.
 
 **A koto request that nobody closed** keeps a session under every other rule.
 With `automatic`, it no longer does once all of this holds as well:
@@ -282,6 +283,22 @@ that.
 
 The automatic rule is a file of its own, `.niwa/answers/automatic.sh`. Without
 the line, it isn't read. The hours are at the top of `over.sh`, and nowhere else.
+
+### When a finished session goes
+
+A finished session goes at the first new dispatch or `niwa create` that comes
+more than about 8 hours after its last turn, because Claude Code ends its program
+only then. Any new message starts the 8 hours again. A session that's pinned,
+open in a terminal, or still has a monitor, a scheduled wake-up or a subagent
+running stays until that ends. `niwa stop` makes it sooner; the six quiet hours
+of the automatic rule still apply.
+
+About 8 hours was measured on one machine with the Claude Code version of
+December 2026; a later version may change it.
+
+A manager who knows that a worker is finished can make it sooner with
+`niwa stop`, but doesn't have to. Under the automatic rule the worker then goes
+after the quiet hours.
 
 ## How it runs
 
