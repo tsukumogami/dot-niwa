@@ -65,10 +65,14 @@ keep worker_two
   release.
 - `keep <session name>` keeps that session, whatever else is recorded about it.
   Write the exact name, one session on each line. The keep list wins over
-  everything, and it counts with `off` too. None of the scripts opens such a
-  session: not its transcript, its job folder or its instance, only niwa's own
-  records of it. koto itself goes through all of its records when it's asked
-  something, those of kept sessions included.
+  everything, and it counts with `off` too. The scripts open neither the
+  transcript of such a session nor its job folder or its instance, only niwa's
+  own records of it, and one small file in its koto runs. That file,
+  `ctx/koto/imported-from`, says which run a koto run is a copy of. It's looked
+  for in every koto run on the machine, those of kept sessions included. The
+  scripts read only the name of the copied run from it, never print that name,
+  and open nothing else in those runs. koto itself goes through all of its
+  records when it's asked something, those of kept sessions included.
 - `automatic`, on a line of its own, lets a session count as finished without
   anybody's word. See [the automatic rule](#the-automatic-rule). Before you add
   it, look at a fresh listing with the keep list in place.
@@ -200,6 +204,9 @@ A session is removed only if all of this was read and holds:
      ended with finished work, and it was told nothing since;
    - with `automatic` on, the rule below.
 5. None of its koto runs is open, and none was brought here from another machine.
+   No koto run on this machine is a copy of one of them either. If a file that
+   says what a run is a copy of can't be read, no session is removed, and the
+   listing names that file.
 6. No question it raised, and none waiting for its answer, is open. A session is
    kept when its question records can't be fully read.
 7. No branch in its repositories has an open pull request. If git doesn't know a

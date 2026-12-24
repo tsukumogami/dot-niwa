@@ -104,7 +104,7 @@ chmod +x "$stand/koto" "$stand/gh"
 
 base=$work/base
 ws=ws # the workspace, under each case's folder
-mkdir -p "$base/home/fake" "$base/home/.config/tsukumogami" "$base/home/.koto/requests" \
+mkdir -p "$base/home/fake" "$base/home/.config/tsukumogami" "$base/home/.koto/requests" "$base/home/.koto/sessions/anchor-x" \
   "$base/home/.claude/projects/p" "$base/home/.claude/sessions" "$base/home/.claude/jobs/11111111/tmp" \
   "$base/$ws/.niwa/sessions" "$base/$ws/.niwa/answers" "$base/$ws/.niwa-launch" "$base/$ws/.niwa-lineage" "$base/$ws/unit/.niwa" "$base/$ws/unit/public"
 cp "$scripts"/*.sh "$base/$ws/.niwa/answers/"
@@ -119,6 +119,7 @@ jq -nc --arg m "anchor-$M" --arg s "finished:$W" '{v: 1, session: $m, decisions:
 jq -nc --arg w "anchor-$W" '{v: 1, at: $w, questions: []}' >"$fk/questions"
 echo cloud >"$fk/backend"
 echo '{"sessions": [{"id": "anchor-x", "kind": "anchor"}]}' >"$fk/runs"
+echo '{"type":"anchor_started","payload":{}}' >"$base/home/.koto/sessions/anchor-x/koto-anchor-x.state.jsonl"
 echo "not needed" >"$fk/needed"
 echo "koto 900.62.0 (0123abc 2026-01-01T00:00:00Z)" >"$fk/version"
 mkdir -p "$fk/anchor-$W"
@@ -222,7 +223,7 @@ run() {
   fi
   said=$(cd "$root" && env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
     NIWA_REMOVE_STEP="${step-reap}" NIWA_REMOVE_SESSIONS_ENDED="${ended-}" CLAUDE_CODE_SESSION_ID="${me-$M}" \
-    GH_TOKEN="${token-}" \
+    GH_TOKEN="${token-}" KOTO_HOME="${koto_home-}" \
     "$shell" ".niwa/answers/$s" "$@" 2>"$work/err"
     exit $?)
   rc=$?
@@ -614,7 +615,14 @@ suite() {
   over "a person's session" 2 "kept:" 'edit "$sess" ".origin = \"hook\""'
   over "not an ephemeral instance" 2 "kept:" 'edit "$sess" ".ephemeral = false"'
   over "started by a person" 2 "kept: a person" 'edit "$launch" ".attribution.kind = \"person\""'
-  over "nobody recorded as starter" 2 "$unsure" 'edit "$launch" "del(.attribution)"'
+  over "nobody recorded as starter" 2 "$unsure it isn't recorded who" 'edit "$launch" "del(.attribution)"'
+  over "an unknown role on record" 2 "$unsure niwa recorded an unknown role" 'edit "$launch" ".dispatch_role = \"helper\""'
+  for m in over late last; do
+    mode_case "$m" "nobody recorded as starter, and on the keep list" 2 "kept: this machine's keep list" \
+      'edit "$launch" "del(.attribution)"; echo "keep worker_one" >>"$switch"'
+    mode_case "$m" "an unknown role, and on the keep list" 2 "kept: this machine's keep list" \
+      'edit "$launch" ".dispatch_role = \"helper\""; echo "keep worker_one" >>"$switch"'
+  done
   for role in director manager; do
     over "a $role" 2 "kept:" 'edit "$sess" ".dispatch_role = \"$role\""'
     over "a $role by its launch record" 2 "kept:" 'edit "$launch" ".dispatch_role = \"$role\""'
@@ -936,6 +944,14 @@ EOF
     request) request closed ;;
     esac
   }
+  # copy NAME RUN: a koto run by that name, which says that it's a copy of RUN.
+  copy() {
+    from=$home/.koto/sessions/$1/ctx/koto/imported-from
+    mkdir -p "${from%/*}"
+    printf '{"from_session":"%s","from_session_id":"0000"}' "$2" >"$from"
+  }
+  later='{"type":"variable_captured","payload":{"key":"BRANCH","value":"later"}}'
+  copied="kept: a koto run is a copy of one of its runs, so it's kept"
   brought="kept: one of its koto runs was brought here from another machine, so it's kept"
   for m in over late last; do
     for route in word request auto; do
@@ -948,7 +964,43 @@ EOF
         "one_run $route; "'jq -nc "{type: \"note\", payload: {text: \"\\\"type\\\":\\\"session_imported\\\"\"}}" >>"$log"'
       mode_case "$m" "an imported run under another one: $route" 2 "$brought" \
         "one_run $route; "'edit "$fake/runs" ".sessions += [.sessions[1] | .id = \"r2\" | .parent_workflow = \"r1\"]"; runlog r2 x "done" "{}"; echo "$imported" >>"$log"'
+      mode_case "$m" "an imported anchor: $route" 2 "$brought" \
+        "one_run $route; "'echo "$imported" >>"$home/.koto/sessions/anchor-x/koto-anchor-x.state.jsonl"'
+
+      # --- A koto run that another one is a copy of ---
+      mode_case "$m" "a run that another one is a copy of: $route" 2 "$copied" "one_run $route; copy other r1"
+      mode_case "$m" "a run that a copy with other spaces names: $route" 2 "$copied" \
+        "one_run $route; copy other r1; "'jq . "$from" >"$work/from"; cat "$work/from" >"$from"'
+      mode_case "$m" "an earlier run that another one is a copy of: $route" 2 "$copied" \
+        "one_run $route; "'edit "$fake/runs" ".sessions = [.sessions[0], .sessions[1] + {id: \"r2\", finished_at: \"2026-01-02T10:10:00Z\"}, .sessions[1]]"; echo "$later" >>"$log"; runlog r2 x "done" "{}"; echo "$later" >>"$log"; copy other r2'
+      mode_case "$m" "an anchor that another one is a copy of: $route" 2 "$copied" "one_run $route; copy other anchor-x"
+      mode_case "$m" "one of three copies names its run: $route" 2 "$copied" "one_run $route; copy a q1; copy b r1; copy c q2"
+      mode_case "$m" "copies of other runs only: $route" 0 "finished:" "one_run $route; copy a q1; copy b q2"
+      mode_case "$m" "copies of runs whose names begin or end the same: $route" 0 "finished:" \
+        "one_run $route; copy a r1_r2; copy b r; copy c xr1; copy d r1.old"
+      mode_case "$m" "a copy's file that can't be read: $route" 2 "$unsure can't read " "one_run $route; copy a q1; copy b q2; "'rm "$from"; mkdir "$from"'
+      case $last in *"/b/ctx/koto/imported-from") ;; *) fail "doesn't name the file: $last" ;; esac
     done
+    for bad in '' '{"from_session":"q' '{}' '[]' '"r1"' 'null' '{"from_session":null}' '{"from_session":""}' '{"from_session":["r1"]}' '{"from_session":"q1"}{"from_session":"q2"}'; do
+      mode_case "$m" "a copy's file that isn't whole: '$bad'" 2 "$unsure can't read " 'one_run word; copy a q1; copy b q2; printf %s "$bad" >"$from"; copy c q3'
+      case $last in *"/b/ctx/koto/imported-from") ;; *) fail "doesn't name the file: $last" ;; esac
+    done
+    mode_case "$m" "a copy's folder is a link" 2 "$copied" \
+      'one_run word; copy other r1; mv "$home/.koto/sessions/other" "$work/case/other"; ln -s "$work/case/other" "$home/.koto/sessions/other"'
+    mode_case "$m" "a copy's file is a link to nothing" 2 "$unsure can't read " 'one_run word; copy other r1; rm "$from"; ln -s "$work/case/gone" "$from"'
+    if [ "$(id -u)" != 0 ]; then
+      mode_case "$m" "a copy's file that this account may not read" 2 "$unsure can't read " 'one_run word; copy a q1; chmod 0 "$from"'
+      mode_case "$m" "a run's folder that this account may not read" 2 "$unsure koto's runs can't all be searched: " \
+        'one_run word; copy a q1; chmod 0 "$home/.koto/sessions/a"'
+      case $last in *"/sessions/a"*) ;; *) fail "doesn't name the folder: $last" ;; esac
+      chmod 700 "$home/.koto/sessions/a"
+    fi
+    mode_case "$m" "no run at all" 2 "$unsure koto's runs can't all be searched: " 'rm -r "$home/.koto/sessions"; echo "{\"sessions\": []}" >"$fake/runs"'
+    koto_home=$work/case/kept-elsewhere
+    mode_case "$m" "koto's store is somewhere else, and a copy is in it" 2 "$copied" 'one_run word; copy other r1; mv "$home/.koto" "$koto_home"'
+    mode_case "$m" "koto's store is somewhere else, and a copy isn't in it" 0 "finished:" \
+      'one_run word; mv "$home/.koto" "$koto_home"; copy other r1'
+    koto_home=
     norun="$unsure the log of this session's koto run r1 can't be read"
     mode_case "$m" "a run without a log, with the manager's word" 2 "$norun" 'one_run word; rm "$log"'
     mode_case "$m" "a run whose log is a link, with the manager's word" 2 "$norun" 'one_run word; mv "$log" "$work/log"; ln -s "$work/log" "$log"'
@@ -2593,6 +2645,8 @@ EOF
         [ "$rc" = 0 ] || continue
         [ -z "${5-}" ] || fail "says yes: $last"
         case "$how $t $(cat "$work/call")" in
+        # A search for copies that wasn't whole.
+        *" find "*imported-from*) fail "says yes: $last" ;;
         # What wasn't tidied up, or a folder that was there.
         *" rm "* | "nothing chmod "* | *" mkdir "* | *" find "*) ;;
         # The quick look for a zero byte in all the notes: then each is looked at.
@@ -2653,6 +2707,12 @@ if [ "${2-}" = sweep ]; then
     sweep "a session it started" over.sh over 'jq -nc --arg i "$W" --arg c "$C" "{session_id: \$c, instance: \"gone\", parent_session: {id: \$i}}" >"$root/.niwa-lineage/$C.json"' never
     sweep "an imported run" over.sh over 'cat "$fake/word" >"$work/word"; auto; cat "$work/word" >"$fake/word"
       echo "{\"type\":\"session_imported\"}" >>"$log"' never
+    sweep "a run that another one is a copy of" over.sh last 'for r in q1 r1 q2; do
+      mkdir -p "$home/.koto/sessions/of-$r/ctx/koto"
+      echo "{\"from_session\":\"$r\"}" >"$home/.koto/sessions/of-$r/ctx/koto/imported-from"
+    done
+    edit "$fake/runs" ".sessions += [{id: \"r1\"}]"
+    runlog r1 x "done" "{}"' never
     sweep "the automatic rule, and a failed request" over.sh late \
       "auto; request closed '.legs.work.result.status = \"failure\"'; $others" never
   }
