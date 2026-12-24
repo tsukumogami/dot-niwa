@@ -229,13 +229,14 @@ show it by themselves:
   or ended in any other way, the session stays.
 - An earlier run in the same folder is settled by a later one there on the same
   branch. koto notes a run's branch once the run has one. An earlier run that
-  isn't settled counts for itself:
-  - if it named a pull request and ended as `done`, that one mustn't be open;
-  - if it named one and ended in any other way, that one must be merged;
-  - if it named none and ended as `done`, its branch must still be there, so that
-    its pull requests can be looked up;
-  - anything else keeps the session, and so does a run whose branch koto didn't
-    note and that named no pull request.
+  isn't settled counts only if it ended as `done`:
+  - if it named a pull request, that one mustn't be open;
+  - if it named none, koto must have noted its branch, and that must still be
+    there, so that its pull requests can be looked up.
+
+  One that ended in any other way keeps the session, `done_blocked` included,
+  also when its pull request was merged. Its folder has moved on since, so nobody
+  can say any more whether that was all of its work.
 - No result of these runs names something that somebody still has to do, unless a
   later run on the same branch settled it. The fields `waiting`, `question` and
   `next` are read for that, and any of them that's filled keeps the session. The
@@ -251,9 +252,9 @@ show it by themselves:
   session did nothing, and nobody told it anything. A message it never answered
   keeps it, however old.
 
-A run that ended as `done_blocked` counts when it was stopped while it verified
-its change or waited for the checks, and somebody then merged exactly what it
-had made. So the pull request belongs to the branch checked out in the run's
+When the last run in a folder ended as `done_blocked`, it counts if it was
+stopped while it verified its change or waited for the checks, and somebody then
+merged exactly what it had made. So the pull request belongs to the branch checked out in the run's
 folder, it was merged after the run began, and its last commit is the last
 commit there. A commit made after that keeps the session. The clone's default
 branch and a pull request from a fork don't count.
@@ -297,10 +298,20 @@ niwa asks in two steps, because it hands credentials only to the second:
 The shared store takes seconds to answer. So the first late check of a pass asks
 about all marked sessions side by side, ten at most, and the others use its
 answers. Such an answer counts only in the same pass, for the same session, and
-for 20 seconds. Right before each removal, the machine's own records are asked
-once more, open questions and waiting messages included. Both have to say that
-the work is over. What's left is a question raised on another machine in the
-seconds between the two.
+for 20 seconds. Before each removal, the machine's own records are asked once
+more, open questions and waiting messages included. Both have to say that the
+work is over. Then the notes are copied, and niwa makes its own checks and
+removes the session.
+
+Two gaps are left:
+
+- A question raised on another machine after the shared store was asked isn't
+  seen.
+- Something that arrives on this machine after the last look, a question or a
+  message for example, is seen only if niwa's own checks catch it. This gap is
+  as long as the copy of the notes takes: mostly a second or two, and never more
+  than 18 seconds, because the whole check gives up after that and the session
+  stays.
 
 The late check doesn't touch other removals. A person's or a manager's
 `niwa cleanup`, `niwa destroy` and `niwa retire` work as before, with the switch

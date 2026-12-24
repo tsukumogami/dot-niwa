@@ -1255,17 +1255,27 @@ EOF
     edit "$fake/gh.merges" ".data.r1 = {one: {state: \"$3\", mergedAt: (if \"$3\" == \"MERGED\" then \"2026-01-02T11:00:00Z\" else null end),
       headRefOid: \"z\", isCrossRepository: false}}"
   }
-  for e in "done" done_blocked done_cancelled; do
-    for at in later work gone ""; do
-      late "automatic: an earlier run in the same folder, $e on '$at', and its pull request is open" 2 "$not a pull request of one of its koto runs is still open" \
-        "earlier $e '$at' OPEN"
-      late "automatic: an earlier run in the same folder, $e on '$at', and its pull request was merged" 0 "$did" "earlier $e '$at' MERGED"
-      case $e:$at in
-      done:* | *:later) late "automatic: an earlier run in the same folder, $e on '$at', and its pull request was closed" 0 "$did" "earlier $e '$at' CLOSED" ;;
-      *) late "automatic: an earlier run in the same folder, $e on '$at', and its pull request was closed" 2 "$not a koto run ended without a merged" "earlier $e '$at' CLOSED" ;;
-      esac
+  for at in later work gone ""; do
+    late "automatic: an earlier run in the same folder, done on '$at', and its pull request is open" 2 "$not a pull request of one of its koto runs is still open" "earlier done '$at' OPEN"
+    for s in MERGED CLOSED; do
+      late "automatic: an earlier run in the same folder, done on '$at', and its pull request is $s" 0 "$did" "earlier done '$at' $s"
     done
   done
+  # Any other end keeps the session, whatever became of its pull request, unless
+  # a later run on its branch settled it.
+  for e in done_blocked done_cancelled done_error done_new; do
+    for s in OPEN MERGED CLOSED; do
+      late "automatic: an earlier run in the same folder, $e on 'work', and its pull request is $s" 2 "$not its earlier koto run r2 ended as $e, and no later run on its branch finished that" \
+        "earlier $e work $s"
+      late "automatic: an earlier run in the same folder, $e on no known branch, and its pull request is $s" 2 "$unsure koto didn't record the branch of its earlier run r2, which ended as $e" \
+        "earlier $e '' $s"
+    done
+    late "automatic: an earlier run in the same folder, $e on 'later', and its pull request is open" 2 "$not a pull request of one of its koto runs is still open" "earlier $e later OPEN"
+    for s in MERGED CLOSED; do
+      late "automatic: an earlier run in the same folder, $e on 'later', and its pull request is $s" 0 "$did" "earlier $e later $s"
+    done
+  done
+  late "automatic: an earlier run's pull request is asked for by its number" 0 "$did" 'earlier "done" work MERGED'
   grep -q 'r1:repository(owner:"example",name:"beta"){one:pullRequest(number:6)' "$fake/gh.calls" || fail "asked: $(cat "$fake/gh.calls")"
   late "automatic: GitHub leaves out an earlier run in the same folder" 2 "$unsure" 'earlier "done" gone OPEN; edit "$fake/gh.merges" "del(.data.r1)"'
   for w in $five:human $five:human,$five:human; do
