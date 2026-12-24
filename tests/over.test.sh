@@ -123,6 +123,7 @@ jq -nc --arg m "anchor-$M" --arg s "finished:$W" '{v: 1, session: $m, decisions:
   decision: {id: "d1", kind: "judgment", outcome: "settled", subject: {what: $s}, time: "2026-01-02T12:00:00.123456Z"}}]}' >"$fk/word"
 jq -nc --arg w "anchor-$W" '{v: 1, at: $w, questions: []}' >"$fk/questions"
 echo cloud >"$fk/backend"
+echo "not needed" >"$fk/needed"
 echo "koto 0.62.0 (0123abc 2026-01-01T00:00:00Z)" >"$fk/version"
 mkdir -p "$fk/anchor-$W"
 echo '{"origin":{"store":{"kind":"cloud"}}}' >"$fk/anchor-$W/koto-anchor-$W.state.jsonl"
@@ -239,6 +240,11 @@ ago() {
   touch -t 202601021100 "$state" "$timeline" "$sess"
   touch -t "$stamp" "$@"
   aged=
+}
+# its_grep: after "without grep", a grep whose list of counts lacks a file.
+its_grep() {
+  { echo '#!/bin/sh'; echo "case \$1 in -rcF) $(command -v grep) \"\$@\" | $(command -v sed) '/r1/d' ;; *) exec $(command -v grep) \"\$@\" ;; esac"; } >"$work/min/grep"
+  chmod +x "$work/min/grep"
 }
 # breaks PROGRAM [N STATUS]: PROGRAM fails once git has listed a clone's
 # branches; with N, only its Nth call from then on prints nothing and ends so.
@@ -575,6 +581,9 @@ EOF
   for m in over late; do
     mode_case "$m" "the manager's word, and an open run" 2 "$not one of its koto runs" 'echo 1 >"$fake/needed.rc"'
     mode_case "$m" "a closed request, and an open run" 2 "$not one of its koto runs" 'request closed; echo 1 >"$fake/needed.rc"'
+    mode_case "$m" "koto says nothing about whether a run is open" 2 "$unsure" ': >"$fake/needed"'
+    mode_case "$m" "koto's no was cut off" 2 "$unsure" 'printf "not n" >"$fake/needed"'
+    mode_case "$m" "koto says no, and one line more" 2 "$unsure" 'echo "one session was refused" >>"$fake/needed"'
     mode_case "$m" "koto can't say whether a run is open" 2 "$unsure" 'echo 2 >"$fake/needed.rc"'
     mode_case "$m" "a koto without that question" 2 "$unsure" 'echo 64 >"$fake/needed.rc"'
   done
@@ -616,6 +625,8 @@ EOF
     mode_case "$m" "automatic: without its line in the switch file" 2 "$not nobody has recorded" 'auto; echo on >"$switch"'
     mode_case "$m" "automatic: the keep list wins" 2 "kept:" 'auto; echo "keep worker_one" >>"$switch"'
     mode_case "$m" "automatic: the keep list wins over the manager's word" 2 "kept:" 'echo "keep worker_one" >>"$switch"'
+    mode_case "$m" "automatic: a failed request that the search leaves out" 2 "$unsure koto's requests can't be searched" \
+      'auto; request closed ".legs.work.result.status = \"failure\""; without grep; its_grep'
     mode_case "$m" "automatic: an open run" 2 "$not its koto run r1 hasn't ended" 'auto; edit "$fake/runs" ".sessions[1].status = \"running\""'
     mode_case "$m" "automatic: a second run that's open" 2 "$not its koto run r2" 'auto; another ".status = \"running\""'
     mode_case "$m" "automatic: an open run under another one" 2 "$not its koto run r2" \
@@ -1003,7 +1014,7 @@ EOF
   run before-remove.sh
   t=$(($(date +%s) - s))
   expect 2 "$unsure reading the records took longer"
-  [ "$t" -le 13 ] || fail "took $t seconds, not 10"
+  [ "$t" -le 17 ] || fail "took $t seconds, not 14"
   name="before-remove: the next session after a hang"
   rm "$fake/questions.hang"
   mv "$memory/unit" "$memory/other"
@@ -1422,7 +1433,7 @@ without() {
   path=$work/min
 }
 
-# sweep NAME SCRIPT MODE SETUP: runs SCRIPT once for every single call of every
+# sweep NAME SCRIPT MODE SETUP [never]: runs SCRIPT once for every single call of every
 # outside command it makes, and that one call fails, or prints nothing, or only
 # half of what it should, and says that all is well. Each time the session has
 # to stay. The exceptions are named below; there the notes were copied whole.
@@ -1447,19 +1458,23 @@ read -r c <'$work/count'; c=\$((c + 1)); echo \$c >'$work/count'
 read -r k how <'$work/which'
 [ \$c = \$k ] || exec '$real' "\$@"
 case \$how in
-fails) exit 1 ;;
-nothing)
-  # In a file without zero bytes tr finds none.
-  [ $t = tr ] || exit 0
-  '$real' "\$@" >'$work/whole'
-  [ -s '$work/whole' ] || echo same >'$work/which'
-  exit 0
+fails | nothing)
+  # tr finds no zero byte in a text file, so there it had nothing to say.
+  if [ $t = tr ]; then
+    '$real' "\$@" >'$work/whole'
+    [ -s '$work/whole' ] || echo same >'$work/which'
+  fi
+  [ \$how = nothing ]
+  exit
   ;;
 esac
-'$real' "\$@" >'$work/whole' || exit
+'$real' "\$@" >'$work/whole'
+s=\$?
+[ \$s -le 1 ] || exit \$s
 n=\$(/usr/bin/wc -c <'$work/whole')
 [ "\$(/bin/cat '$work/whole')" != "\$(/usr/bin/head -c \$((n / 2)) '$work/whole')" ] || echo same >'$work/which'
-exec /usr/bin/head -c \$((n / 2)) '$work/whole'
+/usr/bin/head -c \$((n / 2)) '$work/whole'
+exit \$s
 EOF
     chmod +x "$work/shim/$t"
     k=1
@@ -1481,7 +1496,7 @@ EOF
           # Every call has had its turn, and this run had none that failed.
           name="sweep, $1: no call of $t fails"
           cases=$((cases + 1))
-          [ "$rc" = 0 ] || fail "exit $rc: $last"
+          if [ -n "${5-}" ]; then [ "$rc" = 2 ]; else [ "$rc" = 0 ]; fi || fail "exit $rc: $last"
           break 2
         fi
         # There was nothing to halve.
@@ -1489,11 +1504,12 @@ EOF
         cases=$((cases + 1))
         [ "$rc" != 1 ] || fail "exit 1"
         [ "$rc" = 0 ] || continue
+        [ -z "${5-}" ] || fail "says yes: $last"
         case "$t $how" in
         # What wasn't tidied up, or a folder that was there.
         "rm "* | "chmod nothing" | "mkdir "*) ;;
         # Its answer is the exit status, and that says all is well.
-        "koto nothing" | "sh half") ;;
+        "sh half") ;;
         *) fail "says yes: $last" ;;
         esac
         [ "$2" != before-remove.sh ] || {
@@ -1512,9 +1528,14 @@ if [ "${2-}" = sweep ]; then
   # shellcheck disable=SC2016  # evaluated in sweep
   {
     sweep "the manager's word" before-remove.sh "" ""
-    sweep "a closed request" over.sh late "request closed"
-    sweep "the automatic rule" over.sh late "auto"
-    sweep "the automatic rule, for a blocked run" over.sh late "blocked"
+    # With another session's request before and after its own.
+    others='for r in q0 r2; do mkdir "$home/.koto/requests/$r"; echo "{}" >"$home/.koto/requests/$r/request.jsonl"; done'
+    sweep "a closed request" over.sh late "request closed; $others"
+    sweep "the automatic rule" over.sh late "auto; $others"
+    sweep "the automatic rule, for a blocked run" over.sh late "blocked; $others"
+    # Nothing that fails may hide a request that ended in failure.
+    sweep "the automatic rule, and a failed request" over.sh late \
+      "auto; request closed '.legs.work.result.status = \"failure\"'; $others" never
   }
   if [ "$fails" -gt 0 ]; then
     echo "$fails failed of $cases"

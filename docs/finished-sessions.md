@@ -182,10 +182,11 @@ the session or can't decide, it stays.
 - All questions to the over command in one pass share 3 seconds. A session that
   misses out stays and is looked at in one of the next passes. Until each has
   had its turn, the others repeat their last answer.
-- The late check of one session gives up after 10 seconds, or 16 with the notes,
-  and niwa stops it after 20. Eight seconds after the first late check of a
-  pass, no other one starts. A session the late check kept isn't looked at again
-  for 15 minutes.
+- The late check of one session gives up after 14 seconds, or 18 with the notes,
+  and niwa stops it after 20. With koto's shared store it took about 10 seconds,
+  most of it for the list of open questions. Eight seconds after the first late
+  check of a pass, no other one starts. A session the late check kept isn't
+  looked at again for 15 minutes.
 - niwa ends the checks of a pass after 30 seconds, whatever hangs. The late
   checks are included.
 
@@ -240,6 +241,9 @@ removes by hand goes without a copy, as before.
 - **A changed workspace config** makes sessions wait 10 minutes more. When
   `niwa dispatch` takes the change over, niwa writes its session records anew.
 - **A koto run or request that only another machine knows** isn't seen.
+- **A question that was open when its koto run was imported** isn't seen: koto
+  doesn't list it any more after `koto session import`. Withdraw it before the
+  import and raise it again afterwards.
 - **A take-back whose record is missing altogether** isn't noticed: koto still
   counts the word then, and says nothing about it. So `finished.sh --undo` looks
   again after it has written, and says so if the word still counts.
