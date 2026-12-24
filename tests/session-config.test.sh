@@ -49,9 +49,10 @@ store_names="KOTO_HOME KOTO_SESSION_BACKEND KOTO_SESSION_CLOUD_BUCKET KOTO_SESSI
 # The store's credential variables. niwa refuses a credential-shaped name in
 # env, so the two koto keys come through each table's secrets list, which
 # niwa fills from the workspace's declared secrets; the AWS_ names are in
-# neither list. The cases set all four to a marker value and check that the
-# marker never reaches a hook's output and that koto sees only the two keys.
-cred_names="KOTO_SESSION_CLOUD_ACCESS_KEY KOTO_SESSION_CLOUD_SECRET_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY"
+# neither list. GH_TOKEN is in before_remove's list only, for its pull request
+# lookup. The cases set all five to a marker value and check that the marker
+# never reaches a hook's output and that koto sees only what its list names.
+cred_names="KOTO_SESSION_CLOUD_ACCESS_KEY KOTO_SESSION_CLOUD_SECRET_KEY GH_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY"
 # shellcheck disable=SC2086
 unset $store_names $cred_names
 
@@ -76,9 +77,12 @@ printf '%s; %s; %s' "$step1" "$step2" "$step3" >"$work/expected"
 # process can search, so a path under an unsearchable parent goes on to koto
 # instead; no koto, or a koto whose `session needed --help` fails, exits 2,
 # so niwa keeps it; otherwise koto's own exit status decides, and koto is
-# given --owner-ended only when NIWA_REMOVE_SESSIONS_ENDED is exactly 1.
+# given --owner-ended only when NIWA_REMOVE_SESSIONS_ENDED is exactly 1. Once
+# koto doesn't need the path, the step reap goes on to .niwa/answers/
+# before-remove.sh, from the workspace root, and that script's exit status is
+# the command's; every other step exits 0.
 before=$(cat <<'EOF'
-p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; if [ "${NIWA_REMOVE_SESSIONS_ENDED-}" = 1 ]; then set -- --owner-ended; else set --; fi; exec koto session needed "$@" "$NIWA_REMOVE_PATH"
+p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; if [ "${NIWA_REMOVE_SESSIONS_ENDED-}" = 1 ]; then set -- --owner-ended; else set --; fi; koto session needed "$@" "$NIWA_REMOVE_PATH" || exit; [ "${NIWA_REMOVE_STEP-}" = reap ] || exit 0; exec sh .niwa/answers/before-remove.sh
 EOF
 )
 printf '%s' "$before" >"$work/expected-before"
@@ -109,6 +113,7 @@ with open(out + "/shape.json", "w", encoding="utf-8") as f:
         "on_reap_env": on_reap.get("env"),
         "on_reap_secrets": on_reap.get("secrets"),
         "timeout": on_reap.get("timeout"),
+        "over": session.get("over"),
         "before_remove_keys": sorted(before_remove),
         "before_remove_timeout": before_remove.get("timeout"),
         "before_remove_env": before_remove.get("env"),
@@ -138,7 +143,7 @@ else
 fi
 
 shape=$(cat "$work/shape.json")
-want='{"before_remove_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "before_remove_keys": ["command", "env", "secrets", "timeout"], "before_remove_secrets": ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"], "before_remove_timeout": "10s", "default_dispatch_profile": "worker-lean", "dispatch_env": {"passthrough": ["KOTO_DISPATCHER_ANCHOR"], "unset": ["KOTO_ANCHOR"]}, "dispatch_profiles": {"coordinator": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "EnterWorktree", "Skill"]}, "coordinator-window": {"auto_compact_window": 280000}, "worker": {"auto_compact_window": 280000}, "worker-lean": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "ScheduleWakeup", "mcp__claude-in-chrome"]}}, "on_reap_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "on_reap_keys": ["command", "env", "secrets", "timeout"], "on_reap_secrets": ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"], "session_keys": ["answers", "before_remove", "default_dispatch_profile", "dispatch_env", "dispatch_profiles", "on_reap"], "timeout": "20s"}'
+want='{"before_remove_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "before_remove_keys": ["command", "env", "secrets", "timeout"], "before_remove_secrets": ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY", "GH_TOKEN"], "before_remove_timeout": "25s", "default_dispatch_profile": "worker-lean", "dispatch_env": {"passthrough": ["KOTO_DISPATCHER_ANCHOR"], "unset": ["KOTO_ANCHOR"]}, "dispatch_profiles": {"coordinator": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "EnterWorktree", "Skill"]}, "coordinator-window": {"auto_compact_window": 280000}, "worker": {"auto_compact_window": 280000}, "worker-lean": {"auto_compact_window": 280000, "drop_account_connectors": true, "drop_bundled_skills": true, "drop_tools": ["Artifact", "Workflow", "SendFeedback", "ReportFindings", "ScheduleWakeup", "mcp__claude-in-chrome"]}}, "on_reap_env": ["KOTO_HOME", "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET", "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION", "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS", "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"], "on_reap_keys": ["command", "env", "secrets", "timeout"], "on_reap_secrets": ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"], "over": {"command": "sh .niwa/answers/over.sh", "env": ["KOTO_HOME"], "timeout": "5s"}, "session_keys": ["answers", "before_remove", "default_dispatch_profile", "dispatch_env", "dispatch_profiles", "on_reap", "over"], "timeout": "20s"}'
 if [ "$shape" = "$want" ]; then
     ok "timeouts, env and secrets lists, dispatch_env lists, dispatch profiles, the default profile and [session] keys are exactly as declared"
 else
@@ -277,11 +282,24 @@ exit "\$($(command -v cat) "$work/stub.rc")"
 EOF
 chmod +x "$storekoto/koto"
 
+# The workspace root niwa runs the commands from, with a before-remove.sh that
+# logs that it ran, prints the line in $work/last.out and exits with the status
+# in $work/last.rc.
+wsroot=$work/wsroot
+mkdir -p "$wsroot/.niwa/answers"
+cat >"$wsroot/.niwa/answers/before-remove.sh" <<EOF
+echo ran >>"$work/last.log"
+$(command -v cat) "$work/last.out"
+exit "\$($(command -v cat) "$work/last.rc")"
+EOF
+: >"$work/last.out"; echo 0 >"$work/last.rc"
+
 # run_before_env <PATH> <remove-path>: the before-remove command under sh -c
 # with niwa's fixed environment for the gate and the names before_remove's
 # env list declares. Prints the exit status.
 run_before_env() {
     declared "$work/env-before" "$work/secrets-before"
+    cd "$wsroot" || exit 1
     env -i PATH="$1" HOME="$home" NIWA_REMOVE_PATH="$2" NIWA_REMOVE_STEP=reap \
         NIWA_SESSION_IDS="sess-1 sess-2" ${passed[@]+"${passed[@]}"} \
         "$base/sh" -c "$(cat "$work/command-before")" >"$work/out" 2>&1
@@ -335,7 +353,7 @@ fi
 
 # The access key pair reaches koto through each secrets list; the AWS_ names,
 # in neither list, never do.
-want_cred=$(printf '%s\n' KOTO_SESSION_CLOUD_ACCESS_KEY=set KOTO_SESSION_CLOUD_SECRET_KEY=set AWS_ACCESS_KEY_ID=unset AWS_SECRET_ACCESS_KEY=unset)
+want_cred=$(printf '%s\n' KOTO_SESSION_CLOUD_ACCESS_KEY=set KOTO_SESSION_CLOUD_SECRET_KEY=set GH_TOKEN=unset AWS_ACCESS_KEY_ID=unset AWS_SECRET_ACCESS_KEY=unset)
 store_stub 0 0 ""
 rc=$(export_store v1; run "$storekoto" "$home" key-1)
 if [ "$rc" = 0 ] && [ "$(cat "$work/store-cred.log")" = "$want_cred
@@ -344,11 +362,12 @@ $want_cred" ]; then
 else
     bad "on_reap's credentials: rc=$rc seen=[$(cat "$work/store-cred.log")]"
 fi
+want_cred=$(printf '%s\n' "$want_cred" | sed 's/^GH_TOKEN=unset$/GH_TOKEN=set/')
 store_stub 0 0 "not needed"
 rc=$(export_store v1; run_before_env "$storekoto" "$work")
 if [ "$rc" = 0 ] && [ "$(cat "$work/store-cred.log")" = "$want_cred
 $want_cred" ]; then
-    ok "access keys set: before_remove passes the two in its secrets list and no other credential"
+    ok "access keys set: before_remove passes the three in its secrets list and no other credential"
 else
     bad "before_remove's credentials: rc=$rc seen=[$(cat "$work/store-cred.log")]"
 fi
@@ -485,7 +504,9 @@ run_before() {
     declared "$work/env-before" "$work/secrets-before"
     local ended=()
     [ -n "${ENDED+x}" ] && ended=(NIWA_REMOVE_SESSIONS_ENDED="$ENDED")
-    env -i PATH="$1" HOME="$home" NIWA_REMOVE_PATH="$2" NIWA_REMOVE_STEP=reap \
+    : >"$work/last.log"
+    cd "$wsroot" || exit 1
+    env -i PATH="$1" HOME="$home" NIWA_REMOVE_PATH="$2" NIWA_REMOVE_STEP="${STEP-reap}" \
         NIWA_SESSION_IDS="sess-1 sess-2" ${passed[@]+"${passed[@]}"} \
         ${ended[@]+"${ended[@]}"} \
         "$base/sh" -c "$(cat "$work/command-before")" >"$work/out" 2>&1
@@ -665,6 +686,46 @@ if [ "$rc" = 2 ] && [ "$(cat "$work/needed.log")" = "[session][needed][--help]" 
     ok "sessions-ended 1 with a koto without the verb: exits 2, so niwa keeps the path"
 else
     bad "sessions-ended 1, old koto: rc=$rc log=[$(cat "$work/needed.log")]"
+fi
+
+# --- The step reap goes on to before-remove.sh ---
+
+# Its status and its last line are the command's own.
+for want in 0 1 2; do
+    echo "$want" >"$work/last.rc"; echo "the last look says $want" >"$work/last.out"
+    rc=$(run_before "$needkoto" "$inst" 0 "not needed")
+    if [ "$rc" = "$want" ] && [ "$(cat "$work/last.log")" = ran ] \
+        && [ "$(tail -n 1 "$work/out")" = "the last look says $want" ]; then
+        ok "reap, koto says not needed: before-remove.sh decides, here with $want"
+    else
+        bad "reap, before-remove.sh exits $want: rc=$rc log=[$(cat "$work/last.log")] out=[$(cat "$work/out")]"
+    fi
+done
+# before-remove.sh would now refuse. It isn't asked when koto already has.
+for want in 1 2; do
+    rc=$(run_before "$needkoto" "$inst" "$want" "needed")
+    if [ "$rc" = "$want" ] && [ ! -s "$work/last.log" ]; then
+        ok "reap, koto exits $want: that's the answer, and before-remove.sh isn't asked"
+    else
+        bad "reap, koto exits $want: rc=$rc log=[$(cat "$work/last.log")]"
+    fi
+done
+# Nor for any other step, so a person's own removal goes as it did before.
+for s in cleanup destroy reset vet ""; do
+    rc=$(STEP=$s run_before "$needkoto" "$inst" 0 "not needed")
+    if [ "$rc" = 0 ] && [ ! -s "$work/last.log" ] && [ "$(cat "$work/out")" = "not needed" ]; then
+        ok "step [$s]: koto's answer is the only one"
+    else
+        bad "step [$s]: rc=$rc log=[$(cat "$work/last.log")] out=[$(cat "$work/out")]"
+    fi
+done
+# A missing before-remove.sh keeps the path.
+mv "$wsroot/.niwa/answers/before-remove.sh" "$work/moved.sh"
+rc=$(run_before "$needkoto" "$inst" 0 "not needed")
+if [ "$rc" != 0 ]; then
+    ok "reap without before-remove.sh: exits $rc, so niwa keeps the path"
+else
+    bad "reap without before-remove.sh: exits 0"
 fi
 
 echo

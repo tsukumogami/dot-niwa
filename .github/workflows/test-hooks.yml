@@ -114,3 +114,22 @@ jobs:
           ls -lL /bin/sh
       - name: Run session config checks
         run: bash tests/session-config.test.sh
+
+  # The scripts that decide whether a finished session may be removed. The test
+  # runs them under this OS's sh and bash, on macOS bash 3.2 and the BSD tools.
+  over:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show tool versions
+        run: |
+          /bin/bash --version | head -1
+          jq --version
+          ls -lL /bin/sh
+      - name: Run the removal scripts' cases
+        run: /bin/bash tests/over.test.sh
