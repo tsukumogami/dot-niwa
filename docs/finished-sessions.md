@@ -202,7 +202,9 @@ finishes it. The notes are copied before anything is deleted.
 Before a session goes, the loose text files in its job folder,
 `~/.claude/jobs/<id>/tmp`, are copied to
 `~/.local/share/finished-session-notes/<session name>/`. Only this account can
-read them, and nothing deletes them again.
+read them, and nothing changes or deletes a copy again. If the session is looked
+at once more and its notes have changed, the new copy goes beside the first,
+with the session's id added to the name.
 
 Left out are links, repositories, hidden folders, builds and caches, files that
 aren't text, files over 1 MiB, and anything that looks like settings, an
@@ -237,7 +239,9 @@ removes by hand goes without a copy, as before.
   well.
 - **A session without a record of who started it** stays.
 - **A session without a job folder**, or with `state.json` or `timeline.jsonl`
-  missing from it, is never removed by this. Clean it up by hand.
+  missing from it, is never removed by this. That can also happen when a removal
+  broke off while it was deleting the job folder; the notes are copied by then.
+  The listing says so. Clean such a session up by hand.
 - **A changed workspace config** makes sessions wait 10 minutes more. When
   `niwa dispatch` takes the change over, niwa writes its session records anew.
 - **A koto run or request that only another machine knows** isn't seen.

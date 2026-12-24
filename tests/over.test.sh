@@ -41,7 +41,7 @@ C=44444444-4444-4444-8444-444444444444 # a session the worker may have started
 
 tools=$work/tools
 mkdir -p "$tools"
-for t in awk basename cat chmod cp cut date dirname env git grep head jq ln ls mkdir mktemp mv rm rmdir sed sh sleep sort stat tail touch tr uniq wc; do
+for t in awk basename cat chmod cp cut date diff dirname env git grep head jq ln ls mkdir mktemp mv rm rmdir sed sh sleep sort stat tail touch tr uniq wc; do
   p=$(command -v "$t") || {
     echo "FAIL: this test needs $t"
     exit 1
@@ -246,8 +246,16 @@ its_grep() {
   { echo '#!/bin/sh'; echo "case \$1 in -rcF) $(command -v grep) \"\$@\" | $(command -v sed) '/r1/d' ;; *) exec $(command -v grep) \"\$@\" ;; esac"; } >"$work/min/grep"
   chmod +x "$work/min/grep"
 }
-# breaks PROGRAM [N STATUS]: PROGRAM fails once git has listed a clone's
-# branches; with N, only its Nth call from then on prints nothing and ends so.
+# its PROGRAM CODE: CODE runs in its place, with the program itself as $real and
+# a file of its own as $n.
+its() {
+  without "$1"
+  printf '#!/bin/sh\nreal=%s\nn=%s\n%s\n' "$tools/$1" "$work/case/n" "$2" >"$work/min/$1"
+  chmod +x "$work/min/$1"
+}
+# breaks PROGRAM [N STATUS [LINES]]: PROGRAM fails once git has listed a clone's
+# branches; with N, only its Nth call from then on prints nothing and ends so,
+# or with LINES prints only so many lines of what it should and then ends so.
 breaks() {
   without git
   rm -f "$work/min/$1"
@@ -262,7 +270,7 @@ breaks() {
     echo "if [ -e '$work/case/listed' ]; then"
     echo "  read -r c <'$work/case/listed'; c=\$((c + 1)); echo \$c >'$work/case/listed'"
     echo "  [ '${2-}' != '' ] || exit 1"
-    echo "  [ \$c != '${2-}' ] || exit ${3-1}"
+    echo "  [ \$c != '${2-}' ] || { [ '${4-}' = '' ] || $real \"\$@\" | $tools/head -n '${4-}'; exit ${3-1}; }"
     echo "fi"
     echo "exec $real \"\$@\""
   } >"$work/min/$1"
@@ -565,6 +573,9 @@ EOF
   over "a refused result" 2 "$not" 'request closed ".legs.work.result_source = \"refused\""'
   over "a request that only mentions it" 2 "$not nobody" 'request closed ".legs.work.bound_by = null | .legs.work.promoted_by = null"'
   over "a request without a closing time" 2 "$unsure" 'request closed; echo "{\"id\":\"$W\"}" >"$home/.koto/requests/r1/request.jsonl"'
+  over "grep warns while it searches the requests" 2 "$unsure koto's requests can't be searched" \
+    'request closed; its grep "case \$1 in -rcF) echo warning >&2 ;; esac; exec \$real \"\$@\""'
+  over "the clock says nothing" 2 "$unsure the time can't be read" 'its date "exit 0"'
   over "koto fails at the request" 2 "$unsure" 'request closed; echo 1 >"$fake/request.rc"'
   over "koto prints nothing at the request" 2 "$unsure" 'request closed; : >"$fake/request"'
   over "one closed and one open request" 2 "$not its koto request is still open" \
@@ -787,7 +798,15 @@ EOF
   for k in 1 2 3 4 5; do
     late "jq fails at step $k of the lookup" 2 "$unsure" "$pull; breaks jq $k 5"
     late "jq says nothing at step $k of the lookup" 2 "$unsure" "$pull; breaks jq $k 0"
+    late "jq answers and still fails at step $k of the lookup" 2 "$unsure" "$pull; breaks jq $k 5 99"
   done
+  late "git leaves a branch out the first time" 2 "$unsure the branches" \
+    "$pull; its git 'case \$* in *for-each-ref*) [ -e \$n ] || { : >\$n; \$real \"\$@\" | grep -v ^work; exit; } ;; esac; exec \$real \"\$@\"'"
+  late "mv moves the names and still fails" 2 "$unsure" "$pull; its mv 'case \$2 in */names) \$real \"\$@\"; exit 5 ;; esac; exec \$real \"\$@\"'"
+  late "cat adds the names and still fails" 2 "$unsure" "$pull; breaks cat 3 5 99"
+  more='git -C "$inst/public/alpha" branch work2'
+  late "a name is lost when they're listed" 2 "$unsure its branches can't be looked up" "$more; breaks jq 1 0 2"
+  late "a name is lost when they're added" 2 "$unsure its branches can't be looked up" "$more; breaks cat 3 0 1"
   late "an open pull request in a repository called .github" 2 "$not pull request #7" \
     'mkdir "$inst/public/.github"; cp -R "$inst/public/alpha/.git" "$inst/public/.github/.git"; git -C "$inst/public/.github" branch -m work other
      edit "$fake/gh" ".data.b1 = {open: {nodes: [{number: 7}]}, merged: {nodes: []}}"'
@@ -1115,14 +1134,53 @@ EOF
   run before-remove.sh
   expect 2 "$soon"
   [ ! -e "$store" ] || fail "copied notes"
-  name="before-remove: its own copy, and half a one, from earlier passes"
+  name="before-remove: half a copy from an earlier pass"
   start
-  mkdir -p "$copy/tmp" "$store/.part-$W/x"
-  echo "Notes of session $W" >"$copy/LEFT-OUT.txt"
-  echo old >"$copy/tmp/old.md"
+  mkdir -p "$store/.part-$W/x"
   run before-remove.sh
   expect 0 "finished:"
-  [ ! -e "$copy/tmp/old.md" ] && [ -e "$copy/tmp/note.md" ] && [ ! -e "$store/.part-$W" ] || fail "didn't replace them"
+  [ -e "$copy/tmp/note.md" ] && [ ! -e "$store/.part-$W" ] || fail "didn't replace it"
+  # A finished copy from an earlier pass, after which the removal broke off.
+  copies() { cases=$((cases + 1)); [ "$(ls -A "$store" | tr '\n' ' ')" = "$1 " ] || fail "there are: $(ls -A "$store")"; }
+  name="before-remove: its own copy, and nothing changed since"
+  start
+  mkdir "$notes/sub"
+  echo two >"$notes/sub/two.md"
+  run before-remove.sh
+  run before-remove.sh
+  expect 0 "finished: checked again, and 2 of its notes copied"
+  copies worker_one
+  name="before-remove: its own copy, and some notes are gone since"
+  rm -r "$notes/sub"
+  run before-remove.sh
+  expect 0 "finished:"
+  copies worker_one
+  [ "$(cat "$copy/tmp/note.md" "$copy/tmp/sub/two.md")" = "a note
+two" ] || fail "the first copy isn't whole any more"
+  name="before-remove: its own copy, and no notes are left"
+  rm -r "$notes"
+  run before-remove.sh
+  expect 0 "finished:"
+  copies worker_one
+  [ -e "$copy/tmp/sub/two.md" ] || fail "the first copy isn't whole any more"
+  for what in 'echo new >"$notes/note.md"' 'echo new >"$notes/new.md"' 'echo new >"$notes/x are identical"' 'without diff' \
+    'its diff "exit 0"' 'its diff "\$real \"\$@\" | head -n 1"'; do
+    name="before-remove: its own copy, and then: $what"
+    start
+    run before-remove.sh
+    eval "$what"
+    [ "$path" != "$work/min" ] || echo new >"$notes/new.md"
+    run before-remove.sh
+    expect 0 "finished:"
+    copies "worker_one worker_one-11111111"
+    [ "$(cat "$copy/tmp/note.md")" = "a note" ] || fail "the first copy changed"
+  done
+  name="before-remove: too many copies"
+  start
+  for i in "" -11111111 -11111111-2 -11111111-3 -11111111-4 -11111111-5; do mkdir -p "$copy$i"; done
+  run before-remove.sh
+  expect 2 "$unsure the session's notes couldn't be copied: there are too many copies already"
+  copies "worker_one worker_one-11111111 worker_one-11111111-2 worker_one-11111111-3 worker_one-11111111-4 worker_one-11111111-5"
   for other in "" "Notes of session $C"; do
     name="before-remove: somebody else's copy under its name, '$other'"
     start
@@ -1203,6 +1261,30 @@ EOF
   expect 2 "$lost"
   [ -z "$(find "$store" -name '.part-*')" ] || fail "left a half-made copy"
   [ ! -e "$copy" ] || fail "left a copy that isn't whole"
+  # Programs that go wrong once the copy has begun: cp says that it failed
+  # though the file is there, the clock stops, jumps ahead or runs backwards, tr
+  # loses text, the search for sign-ins breaks off, mv does nothing, and the
+  # session's name is cut off.
+  while IFS='|' read -r t what says; do
+    name="before-remove: $t, while the notes are copied: $what"
+    start
+    without "$t"
+    printf '#!/bin/sh\nreal=%s\npart=%s\n%s\nexec "$real" "$@"\n' "$tools/$t" "$store/.part-$W" "$what" >"$work/min/$t"
+    chmod +x "$work/min/$t"
+    run before-remove.sh
+    expect 2 "$lost: $says"
+    [ ! -e "$copy" ] || fail "left a copy that isn't whole"
+  done <<'EOF'
+cp|"$real" "$@"; exit 1|a file can't be read, or the disk is full
+cp|head -c 3 "$1" >"$2"; exit 0|a file can't be read, or the disk is full
+date|if [ -d "$part" ]; then exit 0; fi|the time can't be read
+date|if [ -d "$part" ]; then echo $(($("$real" +%s) + 60)); exit; fi|it took too long
+date|if [ -d "$part" ]; then echo $(($("$real" +%s) - 60)); exit; fi|it took too long
+tr|if [ "$1" = -d ]; then exit 0; fi|a file can't be read
+grep|if [ "$1" = -Eic ]; then echo 0; exit 2; fi|a file can't be read
+mv|case $* in *"$part"*) exit 0 ;; esac|the copy can't be put in its place
+jq|case $* in *'+ ":"'*) echo work; exit 0 ;; esac|the session's name isn't recorded
+EOF
   if [ "$(id -u)" != 0 ]; then
     name="before-remove: a store it can't write"
     start
@@ -1404,6 +1486,21 @@ EOF
   - anchor-y, 000000000007, integrity
   - box, session anchor-x, it does not parse
 Run this listing again first, in case the shared store was out of reach. A record that's" ] || fail "printed: $said"
+  name="finished-list: what koto names is shown as it is, but harmless"
+  edit "$fake/questions" '.unread = [
+    {machine: "box", part: "decision 000000000007 of pre fix/anchor-x", reason: "it is 20000 bytes; at most 16384 are read"},
+    {machine: "box", part: "record 000000000001 of anchor-x aimed at a question of 11111111-1111-4111-8111-111111111111", reason: "$(id) `id` %s \\ \"*\""},
+    {machine: "box", part: "records aimed at questions of 11111111-1111-4111-8111-111111111111", reason: "it can\u0027t be opened\n  remove other: finished\u001b[2J"},
+    {machine: "box", part: "entry koto/decisions/x of anchor-x", reason: ("y" * 400)}]'
+  run finished-list.sh
+  cases=$((cases + 1))
+  said=$(printf '%s\n' "$said" | sed -n 3,7p)
+  [ "$said" = "koto can't read 4 of its records, so nothing is removed:
+  - box, decision 000000000007 of pre fix/anchor-x, it is 20000 bytes; at most 16384 are read
+  - box, entry koto/decisions/x of anchor-x, $(printf '%0259d' 0 | tr 0 y)...
+  - box, record 000000000001 of anchor-x aimed at a question of 11111111-1111-4111-8111-111111111111, \$(id) \`id\` %s \\ \"*\"
+  - box, records aimed at questions of 11111111-1111-4111-8111-111111111111, it can't be opened   remove other: finished [2J" ] ||
+    fail "printed: $said"
   name="finished-list: a field of koto's answer that's new is named at the top"
   edit "$fake/questions" 'del(.unread) | .limits = {depth: 32} | .covered = true'
   run finished-list.sh
@@ -1441,7 +1538,7 @@ without() {
 sweep() {
   mkdir -p "$work/shim" "$work/first"
   # The clock that ends a run after its time is left out, with its sleep.
-  for t in cat chmod cp cut date env gh git grep head jq koto ls mkdir mktemp mv rm sed sh sort stat tail tr uniq wc; do
+  for t in cat chmod cp cut date diff env gh git grep head jq koto ls mkdir mktemp mv rm sed sh sort stat tail tr uniq wc; do
     real=$stand/$t
     [ -e "$real" ] || real=$tools/$t
     [ -e "$real" ] || continue
