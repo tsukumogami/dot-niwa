@@ -114,7 +114,7 @@ has looked at what the field means and added it to `over.sh`.
 
 The listing asks koto and GitHub, so run it from a session or terminal that is
 signed in to both. niwa makes its own checks afterwards and may keep some of the
-sessions marked `remove`. `niwa list` shows the answer niwa itself got the last
+sessions under "Would go". `niwa list` shows the answer niwa itself got the last
 time it asked. While removal is off, it shows no reasons; the listing does.
 
 If the keep list has a name that no session on the machine has, the listing
@@ -123,6 +123,16 @@ Correct the name, or delete the line if the session is gone. For this it reads
 the session names in every workspace that niwa's config file lists, and it stops
 as well if it can't. Removals don't stop for such a name: otherwise one kept
 session that somebody cleaned up by hand would end them all, unnoticed.
+
+The clean-up only runs in a workspace whose own configuration sets it up. If a
+second workspace on the machine uses the same configuration, name its sessions to
+keep as well before you switch it on: the switch file counts for both. The
+listing then reads niwa's own config file to find that workspace. If you may not
+open that file, stop there and ask your director.
+
+The first listing on a machine that has a session under "Would go" is the one to
+read most carefully. Compare each of those sessions with what you know about it
+before you write `on`.
 
 Questions raised on another machine, and sessions started there, aren't seen
 here. See [the limits](#limits).
