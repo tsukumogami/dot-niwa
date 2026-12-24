@@ -82,7 +82,7 @@ printf '%s; %s; %s' "$step1" "$step2" "$step3" >"$work/expected"
 # before-remove.sh, from the workspace root, and that script's exit status is
 # the command's; every other step exits 0.
 before=$(cat <<'EOF'
-p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; if [ "${NIWA_REMOVE_SESSIONS_ENDED-}" = 1 ]; then set -- --owner-ended; else set --; fi; koto session needed "$@" "$NIWA_REMOVE_PATH" || exit; [ "${NIWA_REMOVE_STEP-}" = reap ] || exit 0; exec sh .niwa/answers/before-remove.sh
+p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; if [ "${NIWA_REMOVE_SESSIONS_ENDED-}" = 1 ]; then set -- --owner-ended; else set --; fi; koto session needed "$@" "$NIWA_REMOVE_PATH" || exit; [ "${NIWA_REMOVE_STEP-}" = reap ] || exit 0; [ -s .niwa/answers/before-remove.sh ] || exit 2; exec sh .niwa/answers/before-remove.sh
 EOF
 )
 printf '%s' "$before" >"$work/expected-before"
