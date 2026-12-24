@@ -710,14 +710,18 @@ for want in 1 2; do
         bad "reap, koto exits $want: rc=$rc log=[$(cat "$work/last.log")]"
     fi
 done
-# Nor for any other step, so a person's own removal goes as it did before.
+# Nor for any other step, so a person's own removal goes as it did before:
+# koto is asked, and its "needed" and "can't decide" keep the path.
 for s in cleanup destroy reset vet ""; do
-    rc=$(STEP=$s run_before "$needkoto" "$inst" 0 "not needed")
-    if [ "$rc" = 0 ] && [ ! -s "$work/last.log" ] && [ "$(cat "$work/out")" = "not needed" ]; then
-        ok "step [$s]: koto's answer is the only one"
-    else
-        bad "step [$s]: rc=$rc log=[$(cat "$work/last.log")] out=[$(cat "$work/out")]"
-    fi
+    for want in 0 1 2; do
+        rc=$(STEP=$s run_before "$needkoto" "$inst" "$want" "koto says $want")
+        if [ "$rc" = "$want" ] && [ ! -s "$work/last.log" ] && [ "$(cat "$work/out")" = "koto says $want" ] \
+            && [ "$(sed -n 2p "$work/needed.log")" = "[session][needed][$inst]" ]; then
+            ok "step [$s], koto exits $want: that's the answer, and before-remove.sh isn't asked"
+        else
+            bad "step [$s], koto exits $want: rc=$rc log=[$(cat "$work/last.log")] out=[$(cat "$work/out")]"
+        fi
+    done
 done
 # A missing before-remove.sh keeps the path.
 mv "$wsroot/.niwa/answers/before-remove.sh" "$work/moved.sh"
