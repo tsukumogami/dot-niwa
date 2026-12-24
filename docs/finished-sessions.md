@@ -8,8 +8,14 @@ machine separately.
 Two things to know first:
 
 - **No record tells a worker that waits for its next task from one that's
-  finished.** If you plan to use a session again, put its name on the keep
-  list.
+  finished.** Its run has ended, its pull request is merged, and it's silent.
+  **A manager who tells a finished worker to wait puts it on the keep list in the
+  same step:**
+
+  ```
+  sh <workspace>/.niwa/answers/finished.sh --keep worker_one
+  ```
+
 - **Whoever merges a worker's pull request sees to it that the worker's koto run
   is ended.** A session with an open run is never removed, so this habit is what
   makes the rest work.
@@ -22,23 +28,30 @@ behind by `git reset`. The scripts don't check the version.
 
 The switch is one file on the machine:
 `~/.config/tsukumogami/remove-finished-sessions`. Without it, nothing is removed
-by this. An example:
+by this. Its form:
 
 ```
 on
-koto 0.62.0
+koto <version>
 keep worker_two
 ```
 
 - The first line is the word `on`.
 - `koto <version>` is the oldest koto that may be used here. Without this line,
-  or with an older koto on the machine, nothing is removed. koto up to 0.61.1
-  says nothing about a question it can't read, neither in its list of open
-  questions ([koto#1231](https://github.com/tsukumogami/koto/issues/1231)) nor
-  when it's asked whether a path is still needed
-  ([koto#1233](https://github.com/tsukumogami/koto/issues/1233)). So write the
-  first release whose notes name both fixes; the version above is only an
-  example. It's three numbers, and a pre-release counts as older than its
+  or with an older koto on the machine, nothing is removed. Write the first
+  release that holds all of these fixes:
+  - [koto#1231](https://github.com/tsukumogami/koto/issues/1231): the list of
+    open questions says nothing about a question koto can't read.
+  - [koto#1233](https://github.com/tsukumogami/koto/issues/1233): neither does
+    koto when it's asked whether a path is still needed.
+  - [koto#1232](https://github.com/tsukumogami/koto/issues/1232), fixed by
+    [koto#1236](https://github.com/tsukumogami/koto/pull/1236): koto warns about
+    a file that it wrote itself to test the shared store. Any warning keeps the
+    session here, so with an older koto `automatic` removes nothing, and the
+    listing shows koto's words. Sessions that somebody called finished aren't
+    affected.
+
+  The version is three numbers, and a pre-release counts as older than its
   release.
 - `keep <session name>` keeps that session, whatever else is recorded about it.
   Write the exact name, one session on each line. The keep list wins over
@@ -58,12 +71,24 @@ file.
 sh <workspace>/.niwa/answers/finished-list.sh
 ```
 
-This prints every stopped session with `remove` or `keep` and the reason, and it
-changes nothing. It works with the switch off too. The sessions come in four
-groups: would go; finished, but stays because of koto's version; stays; and
-couldn't check, which also means keep. Under a session that is finished, it
-shows the end of what the last koto run gave as its result. Read that: a run can
-end well and still say that something is owed, and no script can judge it.
+This prints every session of the workspace with the reason why it would go or
+stay, and it changes nothing. It works with the switch off too. The groups:
+
+- **Would go**, with the switch file as it is.
+- **Would go with the line automatic too.**
+- **Finished, but stays because of koto's version**, for both settings. Shown
+  only if there are any.
+- **Stays**, with what keeps it. If the line `automatic` would give another
+  reason, that one follows.
+- **Couldn't check**, which also means that it stays. If koto gave a reason, it
+  follows in koto's own words.
+- **In use, between turns**, and **in use, working**. These sessions run, so
+  niwa leaves them alone. A session that waits for a message has no turn going,
+  but it hasn't stopped.
+
+Under a session that is finished, it shows the end of what the last koto run
+gave as its result. Read that: a run can end well and still say that something
+is owed, and no script can judge it.
 
 If koto says that it can't read some of its records, the listing names each of
 them at the top. One damaged record can keep every session on the machine, since
@@ -72,55 +97,88 @@ name a new field in koto's answer there. Nothing is removed then until somebody
 has looked at what the field means and added it to `over.sh`.
 
 The listing asks koto and GitHub, so run it from a session or terminal that is
-signed in to both. It takes about a second for each session. niwa makes its own
-checks afterwards and may keep some of the sessions marked `remove`. A name on
-the keep list that matches no session is reported at the end, because it may be
-a typing mistake.
+signed in to both. niwa makes its own checks afterwards and may keep some of the
+sessions marked `remove`. A name on the keep list that matches no session is
+reported at the end, because it may be a typing mistake. `niwa list` shows the
+answer niwa itself got the last time it asked.
 
-`niwa list` shows the answer niwa itself got the last time it asked.
+Questions raised on another machine, and sessions started there, aren't seen
+here. See [the limits](#limits).
+
+### Before this is installed
+
+The listing can also be tried on a machine that doesn't have these files yet.
+Put `over.sh`, `automatic.sh` and `finished-list.sh` into one folder anywhere,
+and run:
+
+```
+sh <folder>/finished-list.sh --read-only <workspace>
+```
+
+It needs no switch file, and it writes nothing on the machine but temporary files
+that it removes again. koto refreshes its own files on some reads, so those are
+answered from the machine's own copy instead.
 
 ## Calling a session finished
 
-The session that started a worker can say that the worker is finished:
+The session that started a worker can say that the worker is finished, or that
+it's to stay:
 
 ```
 sh <workspace>/.niwa/answers/finished.sh worker_one
+sh <workspace>/.niwa/answers/finished.sh --keep worker_one
 sh <workspace>/.niwa/answers/finished.sh --undo worker_one
 ```
 
-The first records it, the second takes it back. Recording removes nothing by
-itself. Any message sent to the worker afterwards cancels it, since the worker
-may have more to do.
+- The first records that it's finished. That removes nothing by itself. Any
+  message sent to the worker afterwards cancels it, since the worker may have
+  more to do.
+- `--keep` beats everything that calls the session finished, `automatic`
+  included. A later message to the worker doesn't end it. Only `--undo` does, or
+  a later "finished" from the same session. The listing says who asked for it
+  and when. If that session is gone, a person has to clean the worker up.
+- `--undo` takes back what is recorded, both words if there are both.
 
-The word isn't enough while a koto run in the worker's instance is open. End the
-run, or give it up with `koto cancel <run>`.
+Only the session that started the worker can record these. Each time the script
+looks again whether koto now shows the word, and says so if it doesn't. A line
+`keep <name>` in the switch file does the same as `--keep` for every session,
+but only on that machine, and it takes a person or a session that may write
+there.
+
+The word "finished" isn't enough while a koto run in the worker's instance is
+open. End the run, or give it up with `koto cancel <run>`.
 
 ## What counts as finished
 
 A session is removed only if all of this was read and holds:
 
 1. Another session started it as a worker. A session a person opened, a manager,
-   a director, a coordinator, and a session that started others itself all stay.
-2. It isn't on the keep list.
+   a director and a coordinator all stay. So does a session that started others
+   itself, as long as one of them still exists, or if it isn't known what became
+   of one.
+2. It isn't on the keep list, and the session that started it didn't ask to keep
+   it.
 3. It has stopped, and its last turn came to a normal end. A session that a
-   usage limit or an error stopped stays.
+   usage limit or an error stopped stays, and so does one that stopped while a
+   message to it was still waiting.
 4. Its work is recorded as finished, in one of these ways:
    - the session that started it said so, and it was told nothing since;
    - every koto request it worked on is closed as resolved, its part in each
      ended with finished work, and it was told nothing since;
    - with `automatic` on, the rule below.
-5. None of its koto runs is open.
+5. None of its koto runs is open, and none was brought here from another machine.
 6. No question it raised, and none waiting for its answer, is open. A session is
    kept when its question records can't be fully read.
 7. No branch in its repositories has an open pull request. If git doesn't know a
-   clone's default branch, the session stays. If it counts as
-   finished because of a koto request, at least one has a merged one. A pull
-   request that came from a fork doesn't count as merged work.
+   clone's default branch, the session stays. For a session that counts as
+   finished because of a koto request, at least one branch needs a merged pull
+   request, and one that came from a fork doesn't count.
 8. Its own files have been unchanged for 10 minutes, so that a scheduled copy of
    these files can finish. They are `state.json` and `timeline.jsonl` in its job
    folder, which a removal deletes, and niwa's record of the session. One of the
    next passes takes the session. If one of the files is missing, or its time
-   can't be read or lies in the future, the session stays.
+   can't be read or lies in the future, the session stays. The same goes for a
+   job folder that belongs to another session, or that went on under another id.
 9. Its notes were copied. See [notes](#notes).
 
 Then niwa's own checks follow, as for every removal. niwa keeps a session with
@@ -142,18 +200,51 @@ With the line `automatic`, a session also counts as finished when its records
 show it by themselves:
 
 - Every koto run in its instance has ended. In each folder the last run counts,
-  and it ended as `done`, or as `done_blocked` with the pull request of the
-  branch checked out there merged after the run ended. The clone's default
-  branch doesn't count for that, nor does a pull request from a fork. A
+  and it ended as `done`, or as `done_blocked` in the way described below. A
   cancelled run, or one with any other end, keeps the session.
+- No result of these runs names something that somebody still has to do. The
+  fields `waiting`, `question` and `next` are read for that, and any of them
+  that's filled keeps the session. The wording of the other fields isn't
+  searched. There's one exception: a run that only waited for a person to merge
+  its own pull request. Then `waiting` holds that pull request's full address and
+  `:human`, and nothing else. This counts as settled once the pull request is
+  merged; closed isn't enough. The listing then says "waited for a person to
+  merge", with the address and the day of the merge.
 - The last run has a pull request, and it was merged. A run without one keeps
   the session: koto's result has no field that says a run delivers none.
 - None of these pull requests is open.
-- For six hours no run ended, none of these pull requests was merged, and the
-  session did nothing.
+- For six hours no run ended, none of these pull requests was merged, the
+  session did nothing, and nobody told it anything. A message it never answered
+  keeps it, however old.
 
-It's a file of its own, `.niwa/answers/automatic.sh`. Without the line, it isn't
-read.
+A run that ended as `done_blocked` counts when it was stopped while it verified
+its change or waited for the checks, and somebody then merged exactly what it
+had made. So the pull request belongs to the branch checked out in the run's
+folder, it was merged after the run began, and its last commit is the last
+commit there. A commit made after that keeps the session. The clone's default
+branch and a pull request from a fork don't count.
+
+**A koto request that nobody closed** keeps a session under every other rule.
+With `automatic`, it no longer does once all of this holds as well:
+
+- The session answered every part of the request that was its own, and each
+  answer says that the work is done. Blocked, failed, missing or unreadable
+  keeps the session.
+- No answer names something as still owed, in the same three fields. The
+  exception for a merge doesn't apply here.
+- 24 hours have passed since the answer and since everything the six hours look
+  at.
+- An earlier pass has already named it. The first pass that finds all of this
+  only says so, and a later one may take the session. If anything happened to
+  the session in between, it's named afresh. The listing says from when on the
+  session may go, so there's a day to put it on the keep list.
+
+An answer that says "done" and mentions only in its wording that a part is still
+owed doesn't keep the session. The 24 hours and the keep list are there for
+that.
+
+The automatic rule is a file of its own, `.niwa/answers/automatic.sh`. Without
+the line, it isn't read. The hours are at the top of `over.sh`, and nowhere else.
 
 ## How it runs
 
@@ -169,6 +260,14 @@ niwa asks in two steps, because it hands credentials only to the second:
    pull request, or whose manager took the word back on another machine. The
    late check then keeps it.
 
+The shared store takes seconds to answer. So the first late check of a pass asks
+about all marked sessions side by side, ten at most, and the others use its
+answers. Such an answer counts only in the same pass, for the same session, and
+for 20 seconds. Right before each removal, the machine's own records are asked
+once more, open questions and waiting messages included. Both have to say that
+the work is over. What's left is a question raised on another machine in the
+seconds between the two.
+
 The late check doesn't touch other removals. A person's or a manager's
 `niwa cleanup`, `niwa destroy` and `niwa retire` work as before, with the switch
 on too. Before each of them, as before the late check, niwa asks
@@ -182,13 +281,18 @@ the session or can't decide, it stays.
 - All questions to the over command in one pass share 3 seconds. A session that
   misses out stays and is looked at in one of the next passes. Until each has
   had its turn, the others repeat their last answer.
-- The late check of one session gives up after 14 seconds, or 18 with the notes,
-  and niwa stops it after 20. With koto's shared store it took about 10 seconds,
-  most of it for the list of open questions. Eight seconds after the first late
-  check of a pass, no other one starts. A session the late check kept isn't
-  looked at again for 15 minutes.
+- The late check of all sessions together gives up after 14 seconds. One
+  session's check, its notes included, gives up after 18, and niwa stops it
+  after 20.
+- 24 seconds after the first late check of a pass, nothing is begun any more. A
+  session that gets no turn is listed as "not checked, out of time" and is among
+  the first in the next pass. One that the late check kept isn't looked at again
+  for 15 minutes, so the same few can't take up every pass.
 - niwa ends the checks of a pass after 30 seconds, whatever hangs. The late
   checks are included.
+- If koto's shared store is slow or doesn't answer, the sessions stay, the
+  dispatch goes on after these limits, and the listing says what couldn't be
+  read.
 
 Those 30 seconds don't cover a deletion that's under way: niwa finishes it, and
 the dispatch waits. On a Linux machine with a fast disk, deleting an instance of
@@ -209,7 +313,7 @@ with the session's id added to the name.
 Left out are links, repositories, hidden folders, builds and caches, files that
 aren't text, files over 1 MiB, and anything that looks like settings, an
 environment file or a sign-in. `LEFT-OUT.txt` in the copy names each of them. If
-the copy fails, takes too long, or would hold more than 2,000 files or 50 MiB,
+the copy fails, takes too long, or would hold more than 10,000 files or 50 MiB,
 the session stays.
 
 Notes are copied only for sessions this command marked. A session that somebody
@@ -218,6 +322,11 @@ removes by hand goes without a copy, as before.
 ## Limits
 
 - **A rested worker looks finished** to the automatic rule, as said at the top.
+- **Questions raised on another machine, and sessions started there, aren't
+  seen here.** koto and niwa keep these records on the machine where they were
+  made. For sessions that's enough as long as two things hold: niwa can't launch
+  a session on another machine, and sessions aren't started there by hand. If
+  that changes, this check has to change with it.
 - **After `niwa retask`**, and after any resume, niwa keeps a session for 72
   hours, because it can't tell who resumed it
   ([niwa#1819](https://github.com/tsukumogami/niwa/issues/1819)).
@@ -235,8 +344,8 @@ removes by hand goes without a copy, as before.
   repository, and for one from a clone in the job folder.
 - **A branch name that was used before** can mislead the check for a merged pull
   request when a session counts as finished because of a koto request: an older
-  one with the same name counts too. The automatic rule looks at the time as
-  well.
+  one with the same name counts too. The automatic rule looks at the time and
+  the commit as well.
 - **A session without a record of who started it** stays.
 - **A session without a job folder**, or with `state.json` or `timeline.jsonl`
   missing from it, is never removed by this. That can also happen when a removal
@@ -245,9 +354,6 @@ removes by hand goes without a copy, as before.
 - **A changed workspace config** makes sessions wait 10 minutes more. When
   `niwa dispatch` takes the change over, niwa writes its session records anew.
 - **A koto run or request that only another machine knows** isn't seen.
-- **A question that was open when its koto run was imported** isn't seen: koto
-  doesn't list it any more after `koto session import`. Withdraw it before the
-  import and raise it again afterwards.
 - **A take-back whose record is missing altogether** isn't noticed: koto still
   counts the word then, and says nothing about it. So `finished.sh --undo` looks
   again after it has written, and says so if the word still counts.
