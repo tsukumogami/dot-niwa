@@ -2910,7 +2910,8 @@ without() {
 # sweep NAME SCRIPT MODE SETUP [never]: runs SCRIPT once for every single call of every
 # outside command it makes, and that one call fails, or prints nothing, or only
 # half of what it should, and says that all is well. Each time the session has
-# to stay. The exceptions are named below; there the notes were copied whole.
+# to stay. The exceptions are named below. Where notes are copied, they were
+# copied whole.
 # It takes some minutes, so it's a run of its own.
 sweep() {
   mkdir -p "$work/shim" "$work/first"
@@ -2984,6 +2985,30 @@ EOF
         [ "$rc" != 1 ] || fail "exit 1"
         [ "$rc" = 0 ] || continue
         [ -z "${5-}" ] || fail "says yes: $last"
+        # Nine calls that may fail, each named in full: the sweep, the command,
+        # which call of it, how it fails, and the call itself. Any other call
+        # has to pass the list below.
+        by=$work/case/niwa-over
+        case "$1: $t $k $how: $(cat "$work/call")" in
+        # The runs were listed before, and that whole list is still there.
+        "a closed request: mv 6 nothing: $by".??????"/out $by".??????/run-list) continue ;;
+        # There is no request file, so there's nothing to find, and jq counts the files.
+        "the automatic rule, and earlier runs: grep 4 fails: -rcF --include=request.jsonl -- $W $home/.koto/requests") continue ;;
+        # The same: no file, and no line about one, is the right answer.
+        "the automatic rule, and earlier runs: grep 4 nothing: -rcF --include=request.jsonl -- $W $home/.koto/requests") continue ;;
+        # Nothing reads this first list: this request wasn't closed, and the runs are listed again.
+        "the automatic rule, and an open request: env 1 nothing: KOTO_SESSION_BACKEND=local koto session list --execution-dir $inst") continue ;;
+        # The same first list, with only its first half.
+        "the automatic rule, and an open request: env 1 half: KOTO_SESSION_BACKEND=local koto session list --execution-dir $inst") continue ;;
+        # The same first list, and koto itself is what prints nothing.
+        "the automatic rule, and an open request: koto 5 nothing: session list --execution-dir $inst") continue ;;
+        # The same first list, and koto itself is what prints half.
+        "the automatic rule, and an open request: koto 5 half: session list --execution-dir $inst") continue ;;
+        # The same first list isn't put in its place, where nothing reads it.
+        "the automatic rule, and an open request: mv 5 nothing: $by".??????"/out $by".??????/run-list) continue ;;
+        # The second list isn't put in its place, and the first, whole one is still there.
+        "the automatic rule, and an open request: mv 8 nothing: $by".??????"/out $by".??????/run-list) continue ;;
+        esac
         case "$how $t $(cat "$work/call")" in
         # A search for copies that wasn't whole.
         *" find "*imported-from*) fail "says yes: $last" ;;

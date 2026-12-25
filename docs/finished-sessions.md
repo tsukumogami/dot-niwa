@@ -22,10 +22,8 @@ Two things to know first:
 
 ## Switching it on
 
-**Every machine that uses koto's shared store needs a niwa that knows the list
-`optional_secrets`**
-([niwa#1874](https://github.com/tsukumogami/niwa/issues/1874)) before its
-workspace fetches this configuration, whether the switch is on or not.
+**Every machine that uses koto's shared store needs niwa v0.71.0 or later**
+before its workspace fetches this configuration, whether the switch is on or not.
 [An older one](#without-the-workspaces-token) keeps instances there that somebody
 wants to remove by hand. With koto's local store, an older one only warns. For
 the clean-up, niwa 0.69.0 is the oldest in any case (`niwa version`). Versions
@@ -60,10 +58,10 @@ keep worker_two
 - `koto <version>` is the oldest koto that may be used here. Without this line,
   or with an older koto on the machine, nothing is removed. Write the first
   release that holds all of these fixes:
-  - [koto#1231](https://github.com/tsukumogami/koto/issues/1231): the list of
-    open questions says nothing about a question koto can't read.
-  - [koto#1233](https://github.com/tsukumogami/koto/issues/1233): neither does
-    koto when it's asked whether a path is still needed.
+  - [koto#1233](https://github.com/tsukumogami/koto/issues/1233): asked whether
+    a path is still needed, koto said no even when it couldn't read a question
+    that a session there had asked. With the fix it says that it can't tell, and
+    the session stays.
   - [koto#1232](https://github.com/tsukumogami/koto/issues/1232), fixed by
     [koto#1236](https://github.com/tsukumogami/koto/pull/1236): koto warns about
     a file that it wrote itself to test the shared store. Any warning keeps the
@@ -98,7 +96,9 @@ keep worker_two
   3. The clean-up also looks into koto's journal for runs outside the instance.
      It doesn't yet, so this line stays off on every machine. See
      [the limits](#limits).
-  4. niwa no longer removes a session without asking these scripts when the
+  4. The scripts look themselves for a damaged question from another session.
+     They don't yet. See [the limits](#limits).
+  5. niwa no longer removes a session without asking these scripts when the
      workspace's configuration is missing for a moment, as it can be while niwa
      refreshes it. Without `automatic`, somebody had at least called the session
      finished before. But in that moment its notes aren't copied either, and open
@@ -140,9 +140,19 @@ With the line `store shared`, nothing is removed while those settings are
 missing, not by hand either, and with `off` in the first line too. The reason is
 "couldn't check: koto's shared store isn't set here". It means that
 `KOTO_SESSION_BACKEND` isn't `cloud`, or that `KOTO_HOME` is set, which makes
-koto use the machine's own copy. niwa takes both from the environment of the
-command that removes, so run it from a session or terminal that has koto's
-settings. Without the line, this isn't checked.
+koto use the machine's own copy. niwa takes both from the workspace's
+configuration. Where that doesn't name the store, it takes them from the
+environment of the command that removes, so run it from a session or terminal
+that has koto's settings. If the environment has some of the settings, but not
+as the configuration gives them, niwa doesn't ask these scripts at all, keeps the
+instance, and says which names differ. Without the line, a missing store isn't
+noticed.
+
+On a machine with the shared store, write `store shared` before you write `on`,
+never after. niwa v0.71.0 and later give a removal koto's settings from the
+workspace's configuration, also one started by hand without them. But where no
+part of that configuration names the store, such a removal asks only the
+machine's own copy, and this line is what stops it.
 
 ## Looking before anything goes
 
@@ -211,12 +221,14 @@ its manager called finished, and whose clones have no branch but the default one
 can still go.
 
 The token and the two keys of koto's shared store are on the list
-`optional_secrets` of `[session.before_remove]`: niwa passes each one that has a
-value, and runs the command without the others. An older niwa doesn't know that
-list. It warns about it and passes none of them, so the clean-up removes as
-little as without a token, and on a machine whose koto uses a shared store,
-removals by hand keep nearly every instance: koto's own record of a session is
-enough for that.
+`optional_secrets` of `[session.before_remove]`. niwa runs the command without
+one of them only where this machine's configuration gives it no value at all; if
+there should be a value and niwa can't get it, or if the instance was given one
+earlier, the session stays, and niwa says which name it was and why. A niwa
+before v0.71.0 doesn't know that list. It warns about it and passes none of
+them, so the clean-up removes as little as without a token, and on a machine
+whose koto uses a shared store, removals by hand keep nearly every instance:
+koto's own record of a session is enough for that.
 
 ### A name on the keep list that no session has
 
@@ -667,3 +679,17 @@ removes by hand goes without a copy, as before.
 - **A session stopped with `niwa stop`** is a stopped session like any other
   here. niwa holds it down until a person's turn, `niwa retask` or
   `niwa resume`, but that doesn't keep it on disk. Record a keep word for that.
+- **A damaged question from another session.** A session can be asked something
+  by the session that started it, or by another one that belongs to the same
+  work. If koto can't read the record of such a question, the session stays when
+  the one that started it asked. When it was any other session, a pass doesn't
+  notice: koto's answer leaves the question out, and the session can go as if
+  nothing had been asked. The record itself isn't lost with it, because it's
+  kept with the session that asked. A question whose record is gone altogether
+  goes unnoticed in every case, also when the session asked it itself.
+  [koto#1231](https://github.com/tsukumogami/koto/issues/1231) made koto name
+  such questions in a person's own list, which isn't the list these scripts ask
+  for. So while the switch is `on`, look once a day whether all of koto's
+  records on the machine can be read, and set the switch to `off` if one can't.
+  A removal by hand asks only koto, so it doesn't notice a damaged question from
+  any other session, the one that started it included.
