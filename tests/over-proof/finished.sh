@@ -44,6 +44,14 @@ id=$(jq -rs --arg n "$who" --argjson count "$#" 'if length != $count or any(.[];
 [ -n "$id" ] || stop "no session here is called $who"
 [ "$(printf '%s\n' "$id" | wc -l)" -eq 1 ] || stop "more than one session is called $who; give its id"
 
+# The keep list knows names, not ids, and the folder's name is one that only this
+# session has.
+listed=$who
+if [ "$who" = "$id" ]; then
+  listed=$(jq -r '.instance_path | rtrimstr("/") | split("/") | last | select(test("^[A-Za-z0-9._+-]+$"))' ".niwa/sessions/$id.json") &&
+    [ -n "$listed" ] || stop "niwa's record of $who can't be read"
+fi
+
 origin=$(koto session origin "anchor-$id") || stop "koto can't say which session started $who"
 dispatcher=$(printf '%s' "$origin" | jq -r '.origin | select(.state == "dispatched") | .dispatcher // empty')
 [ -n "$dispatcher" ] || stop "koto has no record of which session started $who"
@@ -80,7 +88,7 @@ if [ -n "$say" ]; then
   koto decisions record "$dispatcher" --kind judgment --outcome settled --subject "what=$say:$id" >/dev/null ||
     stop "koto didn't record it"
   # koto can say that it wrote something and still not count it.
-  again="Run this again, and until it works, ask your director to put $who on this machine's keep list"
+  again="Run this again, and until it works, ask your director to put $listed on this machine's keep list"
   recorded || stop "koto recorded it, but can't say now whether it counts. $again"
   [ "$counts" = "$say" ] || stop "it does NOT count: koto doesn't show it as the latest word about $who. $again"
   [ "$whole" = true ] || stop "koto recorded it, but can't read all of its records, so $who stays until that's repaired"
@@ -104,9 +112,9 @@ for d in $words; do
     stop "koto didn't take it back"
 done
 # koto can say that it wrote the take-back and still count the word.
-recorded || stop "koto took it back, but can't say now whether it's really gone. Run this again, and until it works, ask your director to put $who on this machine's keep list"
-[ -z "$words" ] || stop "it is NOT taken back: koto still counts $who as $counts. Run this again, and until it works, ask your director to put $who on this machine's keep list"
-[ "$whole" = true ] || stop "koto can't read all of its records, so it can't be told whether it's really gone. Ask your director to put $who on this machine's keep list"
+recorded || stop "koto took it back, but can't say now whether it's really gone. Run this again, and until it works, ask your director to put $listed on this machine's keep list"
+[ -z "$words" ] || stop "it is NOT taken back: koto still counts $who as $counts. Run this again, and until it works, ask your director to put $listed on this machine's keep list"
+[ "$whole" = true ] || stop "koto can't read all of its records, so it can't be told whether it's really gone. Ask your director to put $listed on this machine's keep list"
 if [ "$had" = keep ]; then
   echo "Taken back: $who isn't kept any more, and nothing calls it finished either."
 else

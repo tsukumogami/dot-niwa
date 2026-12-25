@@ -204,7 +204,7 @@ fi
 # store would have kept it. When any other setting of the store is missing, koto
 # says so itself. With KOTO_HOME set, koto doesn't take the store from the
 # environment. A file of koto's own that names the store isn't looked at. niwa
-# gives the question over no settings, so it isn't checked there.
+# gives the question over none of the store's settings, so it isn't checked there.
 if [ -n "$shared" ] && [ "$mode" != over ]; then
   [ "${KOTO_SESSION_BACKEND-}" = cloud ] && [ -z "${KOTO_HOME-}" ] || unsure "koto's shared store isn't set here"
 fi
@@ -523,10 +523,12 @@ came_from_here() {
   done <"$tmp/folders"
   [ "$from" = . ] || unsure "can't read $log"
 }
-# none_elsewhere ID: the session holds no koto run outside its instance. koto
-# notes in a run which session holds it. What such a run is worth isn't looked
-# into: it keeps the session. Comes after none_imported, which leaves the names
-# of the runs in the instance in $tmp/run-names.
+# none_elsewhere ID: koto has no note that the session holds a run outside its
+# instance. koto writes that note into a run, but newer versions leave it out for
+# a run that was opened outside the folder the session started in, so such a run
+# mostly isn't seen. What a run with the note is worth isn't looked into: it keeps
+# the session. Comes after none_imported, which leaves the names of the runs in the
+# instance in $tmp/run-names.
 none_elsewhere() {
   for f in "${KOTO_HOME:-$HOME/.koto}"/sessions/*/ctx/koto/links/held-by/; do
     [ -d "$f" ] || continue
@@ -536,7 +538,7 @@ none_elsewhere() {
     name=${name##*/}
     case $name in anchor-*) continue ;; esac
     run grep -xF -e "$name" "$tmp/run-names" && line "$tmp/out" && [ "$out" = "$name" ] ||
-      unsure "it holds the koto run $name outside its instance, and that isn't looked into"
+      unsure "it holds the koto run $name outside its instance, and that isn't looked into; if it's done, run: niwa cleanup ${sname:-$1}"
   done
 }
 # in_instance FOLDER: it's the instance or below it, by whole names.
@@ -753,6 +755,10 @@ own_request() {
 # session normally has all three. So does a time that lies ahead.
 quiet() {
   job=$HOME/.claude/jobs/$(printf '%.8s' "$1")
+  # A folder that can't be opened isn't one that's missing.
+  for f in "$HOME/.claude" "$HOME/.claude/jobs" "$job"; do
+    [ ! -e "$f" ] || [ -x "$f" ] || unsure "its job folder can't be read"
+  done
   for f in "$job/state.json" "$job/timeline.jsonl" ".niwa/sessions/$1.json"; do
     [ -f "$f" ] && [ ! -L "$f" ] || unsure "its ${f##*/} is missing, so this never removes it; clean it up by hand"
     # Linux's stat, then macOS's. Each refuses the other's options.
@@ -1220,15 +1226,17 @@ check() {
     unfinished "${undecided:-nobody has recorded its work as finished}"
   fi
   # niwa asks koto this too, before it removes anything, and a yes keeps the
-  # session. Asked here, such a session isn't marked in the first place. koto
-  # answers from this machine's files, whichever store it uses. niwa asks about
-  # the instance only.
+  # session. Asked here, such a session isn't marked in the first place. over and
+  # last ask about this machine's copy; late asks koto as it's set up, so a shared
+  # store is asked as well.
   not_needed "$inst" "one of its koto runs hasn't ended" "its instance"
-  not_needed "$HOME/.claude/jobs/$(printf '%.8s' "$id")" "a koto run in its job folder hasn't ended" "its job folder"
   none_imported
   none_copied
   none_elsewhere "$id"
   quiet "$id"
+  # niwa asks about the instance only. After quiet, which goes on only with a job
+  # folder that's there and can be read: koto can't decide about any other.
+  not_needed "$job" "a koto run in its job folder hasn't ended" "its job folder"
   nothing_mounted
   [ "$mode" != over ] || return 0
   no_questions "$id"
