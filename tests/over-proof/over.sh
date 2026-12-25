@@ -38,7 +38,8 @@
 #
 # The switch is the file ~/.config/tsukumogami/remove-finished-sessions. Its
 # first line is `on` or `off`; each further line is `koto <version>`, the oldest
-# koto that may be used, without which nothing is removed; `automatic`, which
+# koto that may be used, without which nothing is removed, and which can't allow
+# one before $oldest_koto; `automatic`, which
 # also turns automatic.sh on; `store shared`, which says that koto keeps this
 # machine's sessions in a shared store; or `keep <session name>`. Any other line
 # makes the answer 2 for every session. No file means off too. While it's off,
@@ -66,6 +67,9 @@ request_hours=24 # the same, when its koto request was answered but never closed
 quiet_minutes=10 # its own files have been unchanged for this long
 # The first niwa release that passes its version. Named here and nowhere else.
 oldest_niwa=0.72.0
+# The first koto release with every fix that this needs. The switch file can ask
+# for a later one. Named here and nowhere else.
+oldest_koto=0.63.0
 
 mode=${1:-over}
 case $mode in
@@ -588,7 +592,7 @@ after() {
   word jq -nr --arg a "$1" --arg b "$told" --arg c "$active" --arg d "$rec_time" "$jq_time"'
     ($a | t) as $at | if $at > now then error("odd") elif $at > ([$b, $c, $d | t] | max) + 1 then "yes" else "no" end' ||
     unsure "a recorded time can't be read"
-  [ "$out" = yes ] || unfinished "something happened after $2: read the last report, stop it, then $3"
+  [ "$out" = yes ] || unfinished "something happened after $2: read everything since your last answer, stop it, then $3"
 }
 
 # job_files ID: its job folder, in $job, can be opened, and the files that record
@@ -624,12 +628,17 @@ nothing_open() {
   [ "$out" != open ] || unfinished "its last turn ended with something open for a person; answer it, or clean the session up by hand"
   rec_state=${out%% *}
   rec_time=${out#* }
-  # A stop can clear the question from state.json. The timeline still ends with it:
-  # a stop writes no entry there, and work after an answer does.
+  # A stop can clear the question from state.json. The timeline still has it: a
+  # stop writes no entry there. It's open when it's the last entry, and also when
+  # no turn has ended since: waking the session writes entries before its next turn
+  # begins. A turn's end counts as later under the same rule as in after.
   # shellcheck disable=SC2016
-  word jq -Rnr '[inputs] | if length == 0 then error("odd") else .[-1] | fromjson end
-    | if type == "object" and (.state | type) == "string" and .state != "" then .state else error("odd") end
-    | if . == "blocked" then . else "other" end' "$job/timeline.jsonl" ||
+  word jq -Rnr --arg a "$active" "$jq_time"'
+    [inputs | fromjson | if type == "object" and (.state | type) == "string" and .state != "" then . else error("odd") end]
+    | if length == 0 then error("odd")
+      elif .[-1].state == "blocked" then "blocked"
+      elif any([.[] | select(.state == "blocked") | .at | t][]; . + 1 >= ($a | t)) then "blocked"
+      else "other" end' "$job/timeline.jsonl" ||
     unsure "its job folder can't be read: timeline.jsonl isn't as expected"
   [ "$out" != blocked ] ||
     unfinished "it stood at a question when it was stopped: wake it, answer, let the turn end, then stop it and record finished"
@@ -1131,12 +1140,13 @@ pull_requests() {
 
 # koto_is_new: nothing is removed by a koto that says nothing about a question
 # it can't read, neither in its list of open questions (koto#1231) nor when it's
-# asked whether it needs the path (koto#1233). Which koto is new enough is a line
-# in the switch file. Asked last, so that finished-list.sh can tell which
-# sessions only wait for this.
+# asked whether it needs the path (koto#1233). A line in the switch file has to
+# name the oldest koto; $oldest_koto counts when that's later. Asked last, so
+# that finished-list.sh can tell which sessions only wait for this.
 koto_is_new() {
   [ -n "$koto_needs" ] ||
     kept "finished, but nothing is removed until the switch file names the koto version this needs; docs/finished-sessions.md says which fixes it has to hold"
+  ! older "$koto_needs" "$oldest_koto" || koto_needs=$oldest_koto
   run koto version && line "$tmp/out" || unsure "koto's version can't be read"
   case $out in "koto "*" ("*")") ;; *) unsure "koto's version can't be read" ;; esac
   has=${out#koto }
