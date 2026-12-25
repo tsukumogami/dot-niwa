@@ -6,7 +6,8 @@
 #
 # It reads the koto runs that were opened inside the session's instance:
 #
-#   - every one of them has ended;
+#   - every one of them has ended, and one that's a part of another run ended as
+#     done or done_already_complete;
 #   - in each folder, the last run ended as done, or as done_blocked and its
 #     pull request was merged, as below;
 #   - an earlier run in the same folder is settled by a later one there on the
@@ -65,7 +66,7 @@ last_result() {
        then $p.pr | ltrimstr("https://github.com/") | sub("/pull/"; "#") else error("odd") end)
       + " " + (if $b.type == "transitioned" and ($b.payload.from | type == "string" and test("^[a-z0-9_]+$")) then $b.payload.from else "unknown" end)
       + " " + (if $p | nothing_owed then "no"
-         elif ($p.pr | type) == "string" and ($p.waiting | type) == "string" and ($p | del(.waiting) | nothing_owed)
+         elif ($p.pr | type) == "string" and $p.pr != "" and ($p.waiting | type) == "string" and ($p | del(.waiting) | nothing_owed)
            and ($p.waiting | split(",") | all(.[]; . == $p.pr + ":human")) then "waits"
          else "something" end)' "$tmp/out" ||
     unsure "the log of this session's koto run $1 can't be read"
@@ -143,12 +144,17 @@ ended_by_itself() {
     | if any(.[]; ([.id, .state, .status, .execution_dir] | any(.[]; type != "string" or test("[[:cntrl:]]")))
         or (.id | test("^[A-Za-z0-9_-][A-Za-z0-9._-]*$") | not)) then error("odd") else . end
     | (map(select(.status != "terminal")) | first) as $open
+    | (map(select(.parent_workflow != null and (.state | IN("done", "done_already_complete") | not))) | first) as $bad
     | if length == 0 then "none"
-      elif $open != null then "open \($open.id)" else "ended" end' "$tmp/out" ||
+      elif $open != null then "open \($open.id)" elif $bad != null then "part \($bad.id) \($bad.state)" else "ended" end' "$tmp/out" ||
     unsure "koto's list of this session's runs can't be read"
   case $out in
   none) unfinished "nobody has recorded its work as finished, and it has no koto run" ;;
   "open "*) unfinished "its koto run ${out#open } hasn't ended" ;;
+  "part "*)
+    out=${out#part }
+    unfinished "its koto run ${out%% *}, a part of another run, ended as ${out#* }"
+    ;;
   esac
   mv "$tmp/out" "$tmp/list" || unsure "koto's list of this session's runs can't be read"
   # Every run, the last one first, and which place it has in its folder.

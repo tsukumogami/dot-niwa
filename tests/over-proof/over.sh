@@ -1,6 +1,6 @@
 #!/bin/sh
-# .niwa/answers/over.sh [over|late|last|full|automatic]: is a stopped session's
-# work over, so that niwa may remove it?
+# .niwa/answers/over.sh [over|late|last|full|automatic|store]: is a stopped
+# session's work over, so that niwa may remove it?
 #
 #   over  (the default) niwa's [session.over] question, asked in every removal
 #         pass, so before every `niwa dispatch`. Reads only what this machine
@@ -16,6 +16,10 @@
 #         finished-list.sh. niwa never runs it.
 #   automatic
 #         the same as full, as if the switch file had the line `automatic`.
+#   store asked by [session.before_remove] before every removal, by hand too, and
+#         before koto is asked anything. Looks at no session: only whether the
+#         switch file asks for koto's shared store and that store isn't set.
+#         It says "the store is fine" and ends with 0, or keeps everything.
 #
 # Input: NIWA_REMOVE_PATH (the instance) and NIWA_SESSION_IDS, from the
 # workspace root. The answer is the exit status; the last line on standard
@@ -32,11 +36,13 @@
 # The switch is the file ~/.config/tsukumogami/remove-finished-sessions. Its
 # first line is `on` or `off`; each further line is `koto <version>`, the oldest
 # koto that may be used, without which nothing is removed; `automatic`, which
-# also turns automatic.sh on; or `keep <session name>`. Any other line makes the
-# answer 2 for every session. No file means off too. While it's off, over, late
-# and last answer 2 before they look at any session. Without the file, full and
-# automatic do so as well, because it holds the keep list: a session on that
-# list isn't opened in any mode, only niwa's own records of it are read.
+# also turns automatic.sh on; `store shared`, which says that koto keeps this
+# machine's sessions in a shared store; or `keep <session name>`. Any other line
+# makes the answer 2 for every session. No file means off too. While it's off,
+# over, late and last answer 2 before they look at any session. Without the
+# file, full and automatic do so as well, because it holds the keep list: a
+# session on that list isn't opened in any mode, only niwa's own records of it
+# are read.
 # docs/finished-sessions.md describes all of this.
 #
 # Needs jq and koto, and for late and full git and gh. Runs under any POSIX
@@ -58,7 +64,7 @@ quiet_minutes=10 # its own files have been unchanged for this long
 
 mode=${1:-over}
 case $mode in
-over | last) limit=3 ;;
+over | last | store) limit=3 ;;
 late) limit=14 ;; # koto's shared store alone can take six
 full | automatic) limit=40 ;;
 *)
@@ -146,43 +152,63 @@ plain_version() {
   esac
 }
 
+# bad_switch WHAT: the file can't be used. Before a removal by hand this is what
+# niwa shows, so it names the file.
+# shellcheck disable=SC2088  # printed like this
+bad_switch() { unsure "~/.config/tsukumogami/remove-finished-sessions can't be used: $1"; }
+
 keeps=
 koto_needs=
+shared=
 if [ -L "$switch" ] || [ -e "$switch" ]; then
   [ ! -L "$switch" ] && [ -f "$switch" ] && [ -r "$switch" ] ||
-    unsure "the file that switches removal on isn't a file this account can read"
+    bad_switch "it isn't a file this account can read"
   n=0
   line=
   while IFS= read -r line; do
     n=$((n + 1))
     if [ "$n" = 1 ]; then
-      case $line in on | off) switched=$line ;; *) unsure "line 1 of the file that switches removal on isn't on or off" ;; esac
-      continue
-    fi
-    if [ "$line" = automatic ]; then
-      auto=yes
+      case $line in on | off) switched=$line ;; *) bad_switch "line 1 isn't on or off" ;; esac
       continue
     fi
     case $line in
+    automatic)
+      auto=yes
+      continue
+      ;;
+    "store shared")
+      shared=yes
+      continue
+      ;;
     "koto "*)
-      [ -z "$koto_needs" ] || unsure "the file that switches removal on names more than one koto version"
+      [ -z "$koto_needs" ] || bad_switch "it names more than one koto version"
       koto_needs=${line#koto }
-      plain_version "$koto_needs" || unsure "line $n of the file that switches removal on can't be read"
+      plain_version "$koto_needs" || bad_switch "line $n isn't koto and three numbers"
       continue
       ;;
     esac
     name=${line#keep }
     case $line in "keep "?*) ;; *) name= ;; esac
     case $name in
-    '' | *[!A-Za-z0-9._+-]*) unsure "line $n of the file that switches removal on can't be read" ;;
+    '' | *[!A-Za-z0-9._+-]*) bad_switch "line $n isn't one that belongs there" ;;
     esac
     keeps="$keeps $name"
   done <"$switch"
-  [ -z "$line" ] || unsure "the last line of the file that switches removal on has no line end, so it may be cut off"
-  [ "$n" -gt 0 ] || unsure "the file that switches removal on is empty"
+  [ -z "$line" ] || bad_switch "its last line has no line end, so it may be cut off"
+  [ "$n" -gt 0 ] || bad_switch "it's empty"
 elif [ -e "${switch%/*}" ] && [ ! -x "${switch%/*}" ]; then
-  unsure "the folder of the file that switches removal on can't be read"
+  bad_switch "its folder can't be read"
 fi
+# KOTO_SESSION_BACKEND alone picks the store. Without it koto reads this
+# machine's own copy, and can say that a run isn't needed although the shared
+# store would have kept it. When any other setting of the store is missing, koto
+# says so itself. With KOTO_HOME set, koto doesn't take the store from the
+# environment. A file of koto's own that names the store isn't looked at. niwa
+# gives the question over no settings, so it isn't checked there.
+if [ -n "$shared" ] && [ "$mode" != over ]; then
+  [ "${KOTO_SESSION_BACKEND-}" = cloud ] && [ -z "${KOTO_HOME-}" ] || unsure "koto's shared store isn't set here"
+fi
+[ "$mode" != store ] || finish 0 "the store is fine"
 case $switched:$mode in
 on:* | off:full | off:automatic) ;;
 # It was on when the session was marked and has been switched off since.
@@ -496,6 +522,22 @@ came_from_here() {
     ! in_instance "$out" || kept "a koto run is a copy of one of its runs, so it's kept"
   done <"$tmp/folders"
   [ "$from" = . ] || unsure "can't read $log"
+}
+# none_elsewhere ID: the session holds no koto run outside its instance. koto
+# notes in a run which session holds it. What such a run is worth isn't looked
+# into: it keeps the session. Comes after none_imported, which leaves the names
+# of the runs in the instance in $tmp/run-names.
+none_elsewhere() {
+  for f in "${KOTO_HOME:-$HOME/.koto}"/sessions/*/ctx/koto/links/held-by/; do
+    [ -d "$f" ] || continue
+    [ -r "$f" ] && [ -x "$f" ] || unsure "it can't be read which session holds a koto run"
+    [ -e "${f}anchor-$1" ] || [ -L "${f}anchor-$1" ] || continue
+    name=${f%/ctx/koto/links/held-by/}
+    name=${name##*/}
+    case $name in anchor-*) continue ;; esac
+    run grep -xF -e "$name" "$tmp/run-names" && line "$tmp/out" && [ "$out" = "$name" ] ||
+      unsure "it holds the koto run $name outside its instance, and that isn't looked into"
+  done
 }
 # in_instance FOLDER: it's the instance or below it, by whole names.
 in_instance() { case $1/ in "$inst"/* | "$real_inst"/*) ;; *) return 1 ;; esac; }
@@ -827,6 +869,56 @@ default_branch() {
   default=${out#refs/remotes/origin/}
 }
 
+# one_origin GITDIR: the clone comes from one place and sends its branches there.
+# A pull request opened anywhere else isn't looked up, so any other remote, a
+# second address and a branch that follows an address of its own keep the
+# session. Read twice, because a list cut off at the end of a line looks whole.
+one_origin() {
+  set -- "$1" '^(remote\..*\.(url|pushurl)|remote\.pushdefault|branch\..*\.(remote|pushremote))$'
+  run git config --file "$1/config" --get-regexp "$2" || unsure "one of its repositories doesn't say where it comes from"
+  mv "$tmp/out" "$tmp/remotes" || unsure "one of its repositories doesn't say where it comes from"
+  run git config --file "$1/config" --get-regexp "$2" && [ "$(cat "$tmp/remotes")" = "$(cat "$tmp/out")" ] ||
+    unsure "one of its repositories doesn't say where it comes from"
+  word jq -Rrs 'if endswith("\n") then .[:-1] | split("\n") else error("odd") end
+    | map(select(test("^(remote\\.pushdefault|branch\\.[^ ]*\\.(remote|pushremote)) (origin|\\.)$") | not))
+    | if length == 1 and (.[0] | startswith("remote.origin.url ")) then "one" else "more" end' "$tmp/remotes" ||
+    unsure "one of its repositories doesn't say where it comes from"
+  [ "$out" = one ] || unsure "one of its repositories has another remote than origin, or more than one address, and those aren't looked into"
+}
+
+# none_deeper: every repository in the instance is one that pull_requests looks
+# into, or a worktree of one of them, which has its branches there. Any other
+# one, a submodule too, keeps the session.
+none_deeper() {
+  # The file in $tmp comes last: without it, some may be missing.
+  end=$tmp/git.end
+  { true >"$end"; } 2>/dev/null || unsure "the temporary folder can't be written to"
+  run find -H "$inst" "$end" \( -name .git -prune -o -name git.end \) -print ||
+    unsure "its instance can't all be searched for repositories"
+  mv "$tmp/out" "$tmp/gits" || unsure "its instance can't all be searched for repositories"
+  word real_path "$inst" || unsure "its instance can't be opened"
+  real_inst=$out
+  g=
+  while IFS= read -r g && [ "$g" != "$end" ]; do
+    known=${g#"$inst"/}
+    case $known in .git | */.git) known=${known%.git} ;; *) known=a/b/c/ ;; esac
+    # Anywhere else pull_requests looks into it.
+    case $known in */*/*/* | .*/*/* | ..* | */..*) ;; *) continue ;; esac
+    if [ -f "$g" ] && [ ! -L "$g" ] && line "$g"; then
+      case $out in "gitdir: /"*) of=${out#gitdir: } ;; *) of= ;; esac
+      # The folder of the clone that it's a worktree of.
+      clone=${of%/.git/worktrees/*}
+      if [ -n "$of" ] && [ "$clone" != "$of" ] && in_instance "$clone"; then
+        clone=${clone#"$inst"}
+        clone=${clone#"$real_inst"}
+        case $clone in */*/*/* | /.*/* | */..* | */. | */./*) ;; *) continue ;; esac
+      fi
+    fi
+    unsure "a repository in its instance lies deeper than this looks, or is a part of another: ${g%/.git}"
+  done <"$tmp/gits"
+  [ "$g" = "$end" ] || unsure "its instance can't all be searched for repositories"
+}
+
 # branches GITDIR: its branches and what each one follows, in $tmp/out.
 branches() {
   read_git "$1" for-each-ref --format='%(refname:lstrip=2)%09%(upstream:remoteref)' refs/heads ||
@@ -854,6 +946,7 @@ pull_requests() {
     command -v "$tool" >/dev/null 2>&1 || unsure "$tool isn't installed, or niwa can't find it"
   done
   true >"$tmp/pairs" || unsure "the temporary folder can't be written to"
+  none_deeper
   clones=0
   pairs=0
   # A folder that can't be looked into would hide its clones. The names with a
@@ -866,6 +959,7 @@ pull_requests() {
     [ -e "$g" ] || [ -L "$g" ] || continue
     [ -d "$g" ] && [ ! -L "$g" ] || unsure "one of its repositories isn't a clone of its own"
     clones=$((clones + 1))
+    one_origin "$g"
     # Twice, because a list cut off at the end of a line looks whole.
     branches "$g"
     mv "$tmp/out" "$tmp/refs" || unsure "the branches of one of its repositories can't be read"
@@ -1071,6 +1165,22 @@ who() {
   esac
 }
 
+# not_needed FOLDER REASON WHERE: koto says that no run there is still going.
+not_needed() {
+  ask_koto session needed "$1" || [ "$rc" != 0 ] ||
+    unsure "koto can't say whether a run in $3 has ended"
+  case $rc in
+  # Without those words it's no clear no. Versions before 0.61 say nothing.
+  0) { line "$tmp/out" && [ "$out" = "not needed" ]; } ||
+    unsure "koto can't say whether a run in $3 has ended" ;;
+  1) unfinished "$2" ;;
+  *)
+    pass_on "$tmp/out"
+    unsure "koto can't say whether a run in $3 has ended"
+    ;;
+  esac
+}
+
 # check ID: returns only when nothing speaks against removing the session.
 # How it was found finished is left in $how.
 check() {
@@ -1111,21 +1221,13 @@ check() {
   fi
   # niwa asks koto this too, before it removes anything, and a yes keeps the
   # session. Asked here, such a session isn't marked in the first place. koto
-  # answers from this machine's files, whichever store it uses.
-  ask_koto session needed "$inst" || [ "$rc" != 0 ] ||
-    unsure "koto can't say whether a run in its instance has ended"
-  case $rc in
-  # Without those words it's no clear no. Versions before 0.61 say nothing.
-  0) { line "$tmp/out" && [ "$out" = "not needed" ]; } ||
-    unsure "koto can't say whether a run in its instance has ended" ;;
-  1) unfinished "one of its koto runs hasn't ended" ;;
-  *)
-    pass_on "$tmp/out"
-    unsure "koto can't say whether a run in its instance has ended"
-    ;;
-  esac
+  # answers from this machine's files, whichever store it uses. niwa asks about
+  # the instance only.
+  not_needed "$inst" "one of its koto runs hasn't ended" "its instance"
+  not_needed "$HOME/.claude/jobs/$(printf '%.8s' "$id")" "a koto run in its job folder hasn't ended" "its job folder"
   none_imported
   none_copied
+  none_elsewhere "$id"
   quiet "$id"
   nothing_mounted
   [ "$mode" != over ] || return 0

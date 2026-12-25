@@ -259,7 +259,7 @@ first=
 case $first in
 off) echo "Removing finished sessions is switched off on this machine. Nothing below will be removed." ;;
 on) echo "Removing finished sessions is switched on on this machine." ;;
-*) echo "The file that switches removal on can't be read, so nothing will be removed." ;;
+*) echo "$switch, which switches removal on, can't be used, so nothing will be removed." ;;
 esac
 [ -s "$tmp/go" ] && what="some sessions below stay" || what="nothing is removed"
 if [ -s "$tmp/unread.fields" ]; then
