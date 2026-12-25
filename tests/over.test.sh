@@ -63,7 +63,7 @@ store=shared
 case "$1 $2" in
 "session origin") n=origin; [ -e "$f/$n.$3" ] && n=$n.$3 ;;
 "session dir") printf '%s\n' "$f/$3"; exit 0 ;;
-"session needed") n=needed ;;
+"session needed") n=needed; case $3 in */.claude/jobs/*) [ -e "$f/needed.job" ] && n=needed.job ;; esac ;;
 "config get") n=backend ;;
 "decisions list") n=word ;;
 "decisions open") n=questions; [ -e "$f/$n.$4" ] && n=$n.$4 ;;
@@ -183,6 +183,7 @@ start() {
   path=$stand:$tools
   ids=$W
   aged=yes
+  backend=
   state=$home/.claude/jobs/11111111/state.json
   timeline=$home/.claude/jobs/11111111/timeline.jsonl
   edit "$sess" '.instance_path = $p' --arg p "$inst"
@@ -227,7 +228,7 @@ run() {
   fi
   said=$(cd "$root" && env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
     NIWA_REMOVE_STEP="${step-reap}" NIWA_REMOVE_SESSIONS_ENDED="${ended-}" CLAUDE_CODE_SESSION_ID="${me-$M}" \
-    "${token_name-GH_TOKEN}=${token-made-up}" GH_HOST="${gh_host-}" KOTO_HOME="${koto_home-}" \
+    "${token_name-GH_TOKEN}=${token-made-up}" GH_HOST="${gh_host-}" KOTO_HOME="${koto_home-}" KOTO_SESSION_BACKEND="${backend-}" \
     "$shell" ".niwa/answers/$s" "$@" 2>"$work/err"
     exit $?)
   rc=$?
@@ -363,6 +364,8 @@ mode_case() {
 }
 now_ok="not switched on here"
 unsure="couldn't check:"
+# shellcheck disable=SC2088  # printed like this
+badswitch="$unsure ~/.config/tsukumogami/remove-finished-sessions can't be used:"
 not="not finished:"
 
 # runlog RUN FROM TO PAYLOAD: what koto keeps of a run: how it ended and its result.
@@ -519,17 +522,71 @@ suite() {
   mode_case automatic "no switch file" 2 "$unsure there's no file with this machine's keep list" 'auto; rm "$switch"'
   for m in over late last full automatic; do
     for bad in "" "Off" "off " "yes" "keep worker_two" "on off" "automatic"; do
-      mode_case "$m" "the first line is '$bad'" 2 "$unsure line 1" "auto; printf '%s\n' '$bad' >\"\$switch\""
+      mode_case "$m" "the first line is '$bad'" 2 "$badswitch line 1 isn't on or off" "auto; printf '%s\n' '$bad' >\"\$switch\""
     done
-    mode_case "$m" "off, and a line that can't be read" 2 "$unsure line 2" 'printf "off\nkep worker_two\n" >"$switch"'
+    mode_case "$m" "off, and a line that can't be read" 2 "$badswitch line 2 isn't one" 'printf "off\nkep worker_two\n" >"$switch"'
   done
+  # --- The line that says koto's store is a shared one ---
+  nostore="$unsure koto's shared store isn't set here"
+  for first in on off; do
+    mode_case store "$first: no line about the store" 0 "the store is fine" "echo $first >\"\$switch\""
+    mode_case store "$first: a shared store, and it's set" 0 "the store is fine" "printf '$first\nstore shared\n' >\"\$switch\"; backend=cloud"
+    mode_case store "$first: a shared store, and nothing is set" 2 "$nostore" "printf '$first\nstore shared\n' >\"\$switch\""
+    mode_case store "$first: a shared store, and the local one is set" 2 "$nostore" "printf '$first\nstore shared\n' >\"\$switch\"; backend=local"
+    mode_case store "$first: a shared store, set to something else" 2 "$nostore" "printf '$first\nstore shared\n' >\"\$switch\"; backend=clouds"
+    mode_case store "$first: a shared store, and koto's home is set too" 2 "$nostore" \
+      "printf '$first\nstore shared\n' >\"\$switch\"; backend=cloud; koto_home=\$home/.koto"
+    koto_home=
+  done
+  mode_case store "no switch file" 0 "the store is fine" 'rm "$switch"'
+  mode_case store "the switch file is empty" 2 "$badswitch it's empty" ': >"$switch"'
+  mode_case store "the switch file is a folder" 2 "$badswitch it isn't a file" 'rm "$switch"; mkdir "$switch"'
+  mode_case store "nobody ever had a folder for it" 0 "the store is fine" 'rm -r "${switch%/*}"'
+  mode_case store "a line that was cut off" 2 "$badswitch its last line has no line end" 'printf "on\nkeep worker_o" >"$switch"'
+  mode_case store "two koto versions" 2 "$badswitch it names more than one" 'printf "on\nkoto 900.62.0\nkoto 900.63.0\n" >"$switch"'
+  if [ "$(id -u)" != 0 ]; then
+    mode_case store "a switch file it can't read" 2 "$badswitch it isn't a file" 'chmod 000 "$switch"'
+    mode_case store "a switch folder it can't read" 2 "$badswitch its folder" 'chmod 000 "${switch%/*}"'
+  fi
+  # A removal by hand asks this alone. The keep list is for the clean-up that
+  # runs by itself: no name on it holds a removal by hand.
+  for first in on off; do
+    for more in "" "store shared"; do
+      for k in worker_gone worker_one unit; do
+        to_file="printf '%s\n' $first 'keep $k' ${more:+'$more'} >\"\$switch\"; backend=cloud"
+        what="$first, ${more:-no line about the store}, and the keep list names $k"
+        mode_case store "$what" 0 "the store is fine" "$to_file"
+        name="before-remove: retired by a manager: $what"
+        start
+        eval "$to_file"
+        edit "$inst/.niwa/retired.json" '.marked_by.writer = "retire"'
+        run before-remove.sh
+        expect 0 ""
+      done
+    done
+  done
+  for m in store over late last full automatic; do
+    for bad in "store" "store local" "store share" "store  shared" "store shared " " store shared" "Store shared" "store shared x"; do
+      mode_case "$m" "a line about the store written wrongly: '$bad'" 2 "$badswitch line 3 isn't one" "backend=cloud; echo '$bad' >>\"\$switch\""
+    done
+  done
+  for m in late last full automatic; do
+    mode_case "$m" "a shared store, and it's set" 0 "finished:" 'echo "store shared" >>"$switch"; auto; echo "store shared" >>"$switch"; backend=cloud'
+    mode_case "$m" "a shared store, and nothing is set" 2 "$nostore" 'auto; echo "store shared" >>"$switch"'
+  done
+  # niwa asks this one without any settings.
+  over "a shared store, and nothing is set" 0 "finished:" 'echo "store shared" >>"$switch"'
+  name="store: what it asks"
+  start
+  run over.sh store
+  [ ! -e "$fake/args" ] || fail "asked koto: $(cat "$fake/args")"
   over "an empty switch file" 2 "$unsure" ': >"$switch"'
   over "another word" 2 "$unsure" 'echo yes >"$switch"'
   over "a blank first line" 2 "$unsure" 'printf "\non\n" >"$switch"'
   over "a space after on" 2 "$unsure" 'echo "on " >"$switch"'
   over "a Windows line end" 2 "$unsure" 'printf "on\r\n" >"$switch"'
   over "on without a line end" 2 "$unsure" 'printf on >"$switch"'
-  late "a keep line that was cut off" 2 "$unsure the last line" 'printf "on\nkeep worker_o" >"$switch"'
+  late "a keep line that was cut off" 2 "$badswitch its last line has no line end" 'printf "on\nkeep worker_o" >"$switch"'
   over "a link" 2 "$unsure" 'mv "$switch" "$home/elsewhere"; ln -s "$home/elsewhere" "$switch"'
   over "a dangling link" 2 "$unsure" 'rm "$switch"; ln -s "$home/nowhere" "$switch"'
   over "a folder" 2 "$unsure" 'rm "$switch"; mkdir "$switch"'
@@ -908,6 +965,8 @@ EOF
     'request closed; edit "$fake/gh" ".data.b0.merged.nodes = []"'
 
   # --- An open koto run keeps a session, whoever called it finished ---
+  # held RUN ID: koto noted that this session holds that run.
+  held() { mkdir -p "$home/.koto/sessions/$1/ctx/koto/links/held-by" && : >"$home/.koto/sessions/$1/ctx/koto/links/held-by/anchor-$2"; }
   for m in over late; do
     mode_case "$m" "the manager's word, and an open run" 2 "$not one of its koto runs" 'echo 1 >"$fake/needed.rc"'
     mode_case "$m" "a closed request, and an open run" 2 "$not one of its koto runs" 'request closed; echo 1 >"$fake/needed.rc"'
@@ -916,6 +975,21 @@ EOF
     mode_case "$m" "koto says no, and one line more" 2 "$unsure" 'echo "one session was refused" >>"$fake/needed"'
     mode_case "$m" "koto can't say whether a run is open" 2 "$unsure" 'echo 2 >"$fake/needed.rc"'
     mode_case "$m" "a koto without that question" 2 "$unsure" 'echo 64 >"$fake/needed.rc"'
+    # Outside the instance too: in its job folder, or in any other place.
+    mode_case "$m" "an open run in its job folder" 2 "$not a koto run in its job folder hasn't ended" \
+      'echo "needed: x" >"$fake/needed.job"; echo 1 >"$fake/needed.job.rc"'
+    mode_case "$m" "a closed request, and an open run in its job folder" 2 "$not a koto run in its job folder hasn't ended" \
+      'request closed; echo 1 >"$fake/needed.job.rc"; : >"$fake/needed.job"'
+    mode_case "$m" "koto can't say whether a run in its job folder is open" 2 "$unsure koto can't say whether a run in its job folder" \
+      'echo 2 >"$fake/needed.job.rc"; echo "not needed" >"$fake/needed.job"'
+    mode_case "$m" "koto says nothing about its job folder" 2 "$unsure koto can't say whether a run in its job folder" ': >"$fake/needed.job"'
+    mode_case "$m" "a run it holds somewhere else" 2 "$unsure it holds the koto run r9 outside its instance" "held r9 $W"
+    mode_case "$m" "a closed request, and a run it holds somewhere else" 2 "$unsure it holds the koto run r9 outside its instance" "request closed; held r9 $W"
+    mode_case "$m" "a run that another session holds" 0 "finished:" "held r9 $M"
+    mode_case "$m" "a run it holds in its instance" 0 "finished:" "auto; held r1 $W"
+    mode_case "$m" "a run it holds, whose name only begins like one in its instance" 2 "$unsure it holds the koto run r11 outside" "auto; held r11 $W"
+    [ "$(id -u)" = 0 ] || mode_case "$m" "it can't be read who holds a run" 2 "$unsure it can't be read which session holds" \
+      "held r9 $M"'; chmod 000 "$home/.koto/sessions/r9/ctx/koto/links/held-by"'
   done
 
   # --- Its files must have been unchanged for ten minutes ---
@@ -1127,6 +1201,14 @@ EOF
     mode_case "$m" "automatic: a second run that's open" 2 "$not its koto run r2" 'auto; another ".status = \"running\""'
     mode_case "$m" "automatic: an open run under another one" 2 "$not its koto run r2" \
       'auto; another ".status = \"running\" | .parent_workflow = \"r1\""'
+    for e in done done_already_complete; do
+      mode_case "$m" "automatic: a run under another one ended as $e" 0 "$did" \
+        "auto; another '.parent_workflow = \"r1\" | .state = \"$e\"'; runlog r2 x done '{}'"
+    done
+    for e in done_blocked cancelled done_waiting ""; do
+      mode_case "$m" "automatic: a run under another one ended as '$e'" 2 "$not its koto run r2, a part of another run, ended as $e" \
+        "auto; another '.parent_workflow = \"r1\" | .state = \"$e\"'; runlog r2 x done '{}'"
+    done
     mode_case "$m" "automatic: an unreadable run" 2 "$not its koto run r1" 'auto; edit "$fake/runs" ".sessions[1].status = \"unreadable\""'
     mode_case "$m" "automatic: a cancelled run" 2 "$not its koto run r1" 'auto; edit "$fake/runs" ".sessions[1].status = \"cancelled\""'
     # Its branch was merged afterwards, which counts for done_blocked alone.
@@ -1242,6 +1324,8 @@ EOF
     mode_case "$m" "automatic: waits for a merge, in a list" 2 "$owed" "auto; runlog r1 ci_monitor 'done' '{\"pr\": \"$five\", \"waiting\": [\"$five:human\"]}'"
     mode_case "$m" "automatic: waits for a merge, and names no pull request" 2 "$owed" \
       "auto; runlog r1 ci_monitor 'done' '{\"waiting\": \"$five:human\"}'"
+    mode_case "$m" "automatic: waits for a merge, and both addresses are empty" 2 "$owed" \
+      "auto; runlog r1 ci_monitor 'done' '{\"pr\": \"\", \"waiting\": \":human\"}'"
     for owes in question next; do
       mode_case "$m" "automatic: waited for the merge, and a $owes" 2 "$owed" \
         "auto; runlog r1 ci_monitor 'done' '{\"pr\": \"$five\", \"waiting\": \"$five:human\", \"$owes\": \"x\"}'"
@@ -1512,6 +1596,46 @@ EOF
   late "a repository without a remote" 2 "$unsure" 'git -C "$inst/public/alpha" remote remove origin; git -C "$inst/public/alpha" branch work2'
   late "a repository git can't read" 2 "$unsure" 'echo broken >"$inst/public/alpha/.git/HEAD"'
   late "no repository" 2 "$unsure" 'rm -rf "$inst/public"'
+  # Repositories it doesn't look into.
+  unseen="$unsure a repository in its instance lies deeper than this looks"
+  tree='mkdir -p "$inst/.niwa/worktrees/w"; echo "gitdir: $inst/public/alpha/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a clone three folders deep" 2 "$unseen" 'git init -q "$inst/public/alpha/sub"'
+  late "a clone far down, and the request is closed" 2 "$unseen" 'request closed; mkdir -p "$inst/public/alpha/a/b/c/d/.git"'
+  late "a clone in a hidden folder" 2 "$unseen" 'git init -q "$inst/.niwa/one"'
+  late "a clone in a folder that's no clone itself" 2 "$unseen" 'git init -q "$inst/x/y/z"'
+  late "a worktree of one of its clones" 0 "finished:" "$tree"
+  late "a worktree of one of its clones, and an instance behind a link" 0 "finished:" \
+    'mv "$inst" "$root/real"; ln -s real "$inst"; mkdir -p "$inst/.niwa/worktrees/w"; echo "gitdir: $(cd -P "$inst" && pwd -P)/public/alpha/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree of a clone somewhere else" 2 "$unseen" "$tree; "'echo "gitdir: /elsewhere/alpha/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree of a clone that's too deep" 2 "$unseen" "$tree; "'echo "gitdir: $inst/public/alpha/sub/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree of a clone in a hidden folder" 2 "$unseen" "$tree; "'echo "gitdir: $inst/.niwa/one/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree that leads out by dots" 2 "$unseen" "$tree; "'echo "gitdir: $inst/../o/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree whose file is empty" 2 "$unseen" "$tree; "': >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree of a clone whose name begins with two dots" 2 "$unseen" "$tree; "'echo "gitdir: $inst/public/..odd/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a submodule" 2 "$unseen" 'mkdir "$inst/public/alpha/sub"; echo "gitdir: ../.git/modules/sub" >"$inst/public/alpha/sub/.git"'
+  [ "$(id -u)" = 0 ] || late "a folder far down that can't be read" 2 "$unsure its instance can't all be searched for repositories" \
+    'mkdir -p "$inst/public/alpha/a/b/c"; chmod 000 "$inst/public/alpha/a/b/c"'
+  late "a file name with a line end in it" 2 "$unseen" 'mkdir -p "$inst/public/alpha/a
+b/.git"'
+  late "find leaves out the end" 2 "$unsure its instance can't all be searched for repositories" \
+    "its find 'case \$* in *git.end*) \$real \"\$@\" | grep -v \"git.end\\\$\"; exit ;; esac; exec \$real \"\$@\"'"
+  # Where a clone comes from and sends its branches.
+  more="$unsure one of its repositories has another remote than origin, or more than one address"
+  c='git -C "$inst/public/alpha" config --add'
+  only='; git -C "$inst/public/alpha" branch -q -D work'
+  late "a second remote" 2 "$more" "$c remote.fork.url https://github.com/other/alpha.git"
+  late "a second remote, and only the default branch" 2 "$more" "$c remote.fork.url https://github.com/other/alpha.git$only"
+  late "a second address" 2 "$more" "$c remote.origin.url https://github.com/other/alpha.git"
+  late "another address to push to" 2 "$more" "$c remote.origin.pushurl https://github.com/other/alpha.git"
+  late "another remote to push to" 2 "$more" "$c remote.pushDefault fork"
+  late "a branch that follows an address" 2 "$more" "$c branch.work.remote https://github.com/other/alpha.git"
+  late "a branch that's pushed to an address" 2 "$more" "$c branch.work.pushRemote https://github.com/other/alpha.git"
+  late "a branch that's gone and followed an address" 2 "$more" "$c branch.gone.remote https://github.com/other/alpha.git"
+  late "a remote by another name" 2 "$more" 'git -C "$inst/public/alpha" remote rename origin up'
+  late "branches that follow origin and each other" 0 "finished:" \
+    "$c remote.pushDefault origin; $c branch.work.remote origin; $c branch.main.remote .; $c branch.work.pushRemote origin"
+  late "git leaves out the second remote the first time" 2 "$unsure one of its repositories doesn't say where it comes from" \
+    "$c remote.fork.url x; its git 'case \$* in *--get-regexp*) [ -e \$n ] || { : >\$n; \$real \"\$@\" | grep -v fork; exit; } ;; esac; exec \$real \"\$@\"'"
   late "only the default branch" 0 "finished:" 'git -C "$inst/public/alpha" branch -q -D work'
   # Each program the lookup uses fails from the first time it's needed there.
   # The instance's branches are listed right before.
@@ -1942,6 +2066,19 @@ EOF
     unset token token_name
     cases=$((cases + 1))
     case $said in *"keep worker_one: $missing"*) ;; *) fail "printed: $said" ;; esac
+    [ ! -e "$fake/gh.calls" ] || fail "started gh: $(cat "$fake/gh.calls")"
+  done
+  # The one session that can go without the token: its manager called it
+  # finished, and its clones have no branch but the default one.
+  for how in "called finished" "request closed" automatic; do
+    name="no token, and only the default branch: $how"
+    start
+    git -C "$inst/public/alpha" branch -q -D work
+    case $how in "request closed") request closed ;; automatic) auto ;; esac
+    token=
+    run over.sh late
+    unset token
+    [ "$how" = "called finished" ] && expect 0 "finished: the session that started it says so" || expect 2 ""
     [ ! -e "$fake/gh.calls" ] || fail "started gh: $(cat "$fake/gh.calls")"
   done
   for where in branches automatic; do
@@ -3000,7 +3137,7 @@ if [ "${2-}" = koto ]; then
 fi
 name="no script calls a koto command that deletes or ends something"
 cases=$((cases + 1))
-! grep -vhE '^ *#' "$scripts"/*.sh | grep -E 'cleanup|prune|cancel' || fail "see above"
+! grep -vhE '^ *#' "$scripts"/*.sh | grep -E 'cleanup|[^-]prune|cancel' || fail "see above"
 suite
 if [ -z "$(sh -c 'echo "${BASH_VERSION-}"')" ]; then
   shell=$(command -v bash)
