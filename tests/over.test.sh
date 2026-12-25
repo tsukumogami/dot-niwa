@@ -987,7 +987,7 @@ EOF
     mode_case "$m" "koto can't say whether a run in its job folder is open" 2 "$unsure koto can't say whether a run in its job folder" \
       'echo 2 >"$fake/needed.job.rc"; echo "not needed" >"$fake/needed.job"'
     mode_case "$m" "koto says nothing about its job folder" 2 "$unsure koto can't say whether a run in its job folder" ': >"$fake/needed.job"'
-    mode_case "$m" "a run it holds somewhere else" 2 "$unsure it holds the koto run r9 outside its instance, and that isn't looked into; if it's done, run: niwa cleanup worker_one" "held r9 $W"
+    mode_case "$m" "a run it holds somewhere else" 2 "$unsure it holds the koto run r9 outside its instance, and that isn't looked into" "held r9 $W"
     mode_case "$m" "a closed request, and a run it holds somewhere else" 2 "$unsure it holds the koto run r9 outside its instance" "request closed; held r9 $W"
     mode_case "$m" "a run that another session holds" 0 "finished:" "held r9 $M"
     mode_case "$m" "a run it holds in its instance" 0 "finished:" "auto; held r1 $W"
@@ -3169,8 +3169,7 @@ if [ "${2-}" = koto ]; then
 fi
 name="no script calls a koto command that deletes or ends something"
 cases=$((cases + 1))
-# One reason tells a person to run niwa's own cleanup; only those words are left out.
-! grep -vhE '^ *#' "$scripts"/*.sh | sed "s/; if it's done, run: niwa cleanup \\\${sname:-\\\$1}\"\$//" | grep -E 'cleanup|[^-]prune|cancel' || fail "see above"
+! grep -vhE '^ *#' "$scripts"/*.sh | grep -E 'cleanup|[^-]prune|cancel' || fail "see above"
 suite
 if [ -z "$(sh -c 'echo "${BASH_VERSION-}"')" ]; then
   shell=$(command -v bash)
