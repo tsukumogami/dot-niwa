@@ -104,8 +104,8 @@ keep worker_two
 If the file can't be read, or holds a line that isn't one of these, nothing is
 removed, **not by hand either**: `niwa cleanup`, `niwa destroy`, `niwa reset` and
 `niwa retire` keep the instance. Only `--force` with destroy or reset goes past
-this check, and past all the others too, so correct the file instead. The reason
-names the file and what's wrong with it:
+this check, and past all the others of these scripts, so correct the file
+instead. The reason names the file and what's wrong with it:
 
 ```
 couldn't check: ~/.config/tsukumogami/remove-finished-sessions can't be used: line 3 isn't one that belongs there
@@ -335,10 +335,9 @@ A session is removed only if all of this was read and holds:
 5. No koto run in its instance or its job folder is open, and none in the
    instance was brought here from another machine. An ended run in the job
    folder normally doesn't keep the session. A run anywhere else keeps it, ended
-   or not, if koto noted that the session holds it. If that run is done, a
-   manager removes the session with `niwa cleanup <name>`, from its own session.
-   Newer versions of koto don't note it, so such a run mostly isn't seen; see
-   [the limits](#limits).
+   or not, if koto noted that the session holds it. See
+   [a run held elsewhere](#a-run-held-elsewhere). Newer versions of koto don't
+   note it, so such a run mostly isn't seen; see [the limits](#limits).
    No koto run on this machine is a copy of one of them either, or was imported
    from the session's instance. If a file that says where a run was copied from
    can't be read, no session is removed, and the listing names that file.
@@ -384,6 +383,18 @@ error, or time running out.
 A koto request that was closed as blocked, or given up after the work was done,
 isn't enough by itself. One that ended in failure, or whose run was cancelled,
 paused or stopped early, keeps the session, with `automatic` on too.
+
+### A run held elsewhere
+
+The listing says "it holds the koto run ... outside its instance, and that isn't
+looked into". Such a session stays until somebody removes it by hand. That's for
+the manager that started it, in this order:
+
+1. Look whether that run is done.
+2. Look whether the session has an open question or an open pull request. The
+   scripts stop at the run, so they haven't looked.
+3. Save the notes that are still needed from the session's job folder.
+4. Run `niwa cleanup <name>`. It copies no notes.
 
 ### The automatic rule
 
@@ -597,7 +608,8 @@ removes by hand goes without a copy, as before.
 - **A bare repository in the instance** isn't looked into, so an open pull
   request of one of its branches isn't seen. The same goes for a second remote or
   address that git takes from an included file, from `config.worktree` or from
-  `pushInsteadOf`.
+  `pushInsteadOf`, and for a branch that `remote.origin.push` sends under another
+  name.
 - **Some open pull requests aren't seen.** Pull requests are looked up by the
   names of the branches in the instance's clones. One isn't found if its branch
   was deleted there, or was pushed under another name without git's record of
