@@ -98,6 +98,10 @@ keep worker_two
   3. The clean-up also looks into koto's journal for runs outside the instance.
      It doesn't yet, so this line stays off on every machine. See
      [the limits](#limits).
+  4. niwa no longer removes a session without asking these scripts when the
+     workspace's configuration is missing for a moment, as it can be while niwa
+     refreshes it. Without `automatic` that's bearable, because by then the
+     session had already been found finished on somebody's word.
 
 ### When the file can't be used
 
@@ -391,16 +395,16 @@ looked into". Such a session stays until somebody removes it by hand. That's for
 the manager that started it, in this order:
 
 1. Look whether that run is done.
-2. Look whether the session has an open question or an open pull request. The
-   scripts stop at the run, so they haven't looked.
+2. Look whether the session has an open question, an open pull request, an open
+   koto run in its job folder, or something mounted in its folders. The scripts
+   stop at the held run, so they haven't looked.
 3. Save the notes that are still needed from the session's job folder.
 4. Run `niwa cleanup <name>`. It copies no notes.
 
 ### The automatic rule
 
-This rule stays off until the director has read a fresh listing and every
-manager has gone through its resting workers, as said
-[above](#switching-it-on).
+This rule stays off until all of its conditions are met. They're listed with its
+line, `automatic`, under [switching it on](#switching-it-on).
 
 With the line `automatic`, a session also counts as finished when its records
 show it by themselves:
