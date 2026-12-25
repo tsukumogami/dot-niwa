@@ -5,9 +5,10 @@
     "gate-online-pre-shim": {"run": ["bash", "tests/gate-online-pre-shim.test.sh"], "timeout_secs": 1200},
     "env-print-guard": {"run": ["bash", "tests/env-print-guard.test.sh"], "timeout_secs": 600},
     "session-config": {"run": ["bash", "tests/session-config.test.sh"], "timeout_secs": 600},
+    "over": {"run": ["bash", "tests/over.test.sh"], "timeout_secs": 1200},
     "niwa-flags": {"run": ["bash", "-c", "bash tests/niwa-flags.test.sh \"$(command -v niwa)\""], "timeout_secs": 600},
     "config-load": {"run": ["bash", "-c", "bash tests/config-load.test.sh \"$(command -v niwa)\""], "timeout_secs": 600}
   },
   "entries": [],
-  "default": ["gate-online", "gate-online-pre-shim", "env-print-guard", "session-config", "niwa-flags", "config-load"]
+  "default": ["gate-online", "gate-online-pre-shim", "env-print-guard", "session-config", "over", "niwa-flags", "config-load"]
 }

@@ -1,0 +1,3494 @@
+#!/usr/bin/env bash
+# Tests for the scripts behind the removal of finished sessions, in
+# .niwa/answers/: over.sh, automatic.sh, before-remove.sh, finished.sh and
+# finished-list.sh.
+# docs/finished-sessions.md says what they do.
+#
+#   bash tests/over.test.sh [folder with the scripts]
+#   bash tests/over.test.sh <folder with the scripts> sweep
+#   bash tests/over.test.sh <folder with the scripts> koto <a real koto>
+#
+# Every case starts from the same finished session, which over.sh calls over,
+# and changes one fact. koto and gh are stand-ins, the home folder and
+# the workspace are temporary, and nothing outside them is read or written.
+# Runs everything under sh, and again under bash when sh is another shell.
+# Needs jq and git.
+set -u
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+scripts=${1:-$here/.niwa/answers}
+scripts=$(cd "$scripts" 2>/dev/null && pwd) || {
+  echo "FAIL: the folder with the scripts isn't there"
+  exit 1
+}
+for f in over.sh automatic.sh before-remove.sh finished.sh finished-list.sh; do
+  [ -f "$scripts/$f" ] || {
+    echo "FAIL: $f isn't there"
+    exit 1
+  }
+done
+work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
+trap 'chmod -R u+rwx "$work" 2>/dev/null; rm -rf "$work"' EXIT
+
+fails=0
+cases=0
+W=11111111-1111-4111-8111-111111111111 # the worker
+M=22222222-2222-4222-8222-222222222222 # the manager that started it
+D=33333333-3333-4333-8333-333333333333 # its dispatch id
+C=44444444-4444-4444-8444-444444444444 # a session the worker may have started
+
+# --- Stand-ins. They use the shell's own commands, or programs by full path. ---
+
+tools=$work/tools
+mkdir -p "$tools"
+for t in awk basename cat chmod cp cut date diff dirname env find git grep head jq ln ls mkdir mktemp mv rm rmdir sed sh sleep sort stat tail touch tr uname uniq wc; do
+  p=$(command -v "$t") || {
+    echo "FAIL: this test needs $t"
+    exit 1
+  }
+  case $p in /*) ln -s "$p" "$tools/$t" ;; esac
+done
+stand=$work/stand
+mkdir -p "$stand"
+cat >"$stand/koto" <<'EOF'
+#!/bin/sh
+# Answers from files in $HOME/fake: <name>.shared for the configured store,
+# <name>.local for this machine's copy. <name>.rc is the exit status,
+# <name>.err goes to standard error, <name>.slow makes the configured store wait three seconds and
+# <name>.hang for good. A session can have files of its own, <name>.anchor-<id>.
+f=$HOME/fake
+store=shared
+[ "${KOTO_SESSION_BACKEND-}" = local ] && store=local
+case "$1 $2" in
+"session origin") n=origin; [ -e "$f/$n.$3" ] && n=$n.$3 ;;
+"session dir") printf '%s\n' "$f/$3"; exit 0 ;;
+"session needed")
+  [ -d "$3" ] || { echo "can't decide: the path can't be resolved: No such file or directory (os error 2)"; exit 2; }
+  n=needed
+  case $3 in */.claude/jobs/*) [ -e "$f/needed.job" ] && n=needed.job ;; esac
+  ;;
+"config get") n=backend ;;
+"decisions list") n=word ;;
+"decisions open") n=questions; [ -e "$f/$n.$4" ] && n=$n.$4 ;;
+"decisions record" | "decisions reverse")
+  printf '%s\n' "$*" >>"$f/writes"
+  [ -e "$f/word.after" ] && /bin/cat "$f/word.after" >"$f/word"
+  exit 0
+  ;;
+"request get") n=request; [ -e "$f/$n.$3" ] && n=$n.$3 ;;
+"session list") n=runs ;;
+"version ") n=version ;;
+*) echo "koto stand-in: unknown: $*" >&2; exit 64 ;;
+esac
+printf '%s %s\n' "$store" "$n" >>"$f/calls"
+printf '%s\n' "$*" >>"$f/args"
+[ -e "$f/leak" ] && printf 'the token is %s\n' "${GH_TOKEN-}" >&2
+[ -e "$f/$n.hang" ] && exec /bin/sleep 30
+[ "$store" = shared ] && [ -e "$f/$n.slow" ] && /bin/sleep 3
+[ -e "$f/$n.err" ] && /bin/cat "$f/$n.err" >&2
+if [ -e "$f/$n.$store" ]; then /bin/cat "$f/$n.$store"; elif [ -e "$f/$n" ]; then /bin/cat "$f/$n"; fi
+rc=0
+[ -e "$f/$n.rc" ] && read -r rc <"$f/$n.rc"
+exit "$rc"
+EOF
+cat >"$stand/gh" <<'EOF'
+#!/bin/sh
+f=$HOME/fake
+printf '%s\n' "$*" >>"$f/gh.calls"
+[ -e "$f/gh.leak" ] && printf 'the token is %s\n' "${GH_TOKEN-}" >&2
+[ -e "$f/gh.says" ] && printf 'the token is %s\n' "${GH_TOKEN-}"
+case $* in *"{r0:"*) [ -e "$f/gh.merges" ] && /bin/cat "$f/gh.merges" ;; *) [ -e "$f/gh" ] && /bin/cat "$f/gh" ;; esac
+rc=0
+[ -e "$f/gh.rc" ] && read -r rc <"$f/gh.rc"
+exit "$rc"
+EOF
+chmod +x "$stand/koto" "$stand/gh"
+
+# --- The finished session every case starts from ---
+
+base=$work/base
+ws=ws # the workspace, under each case's folder
+mkdir -p "$base/home/fake" "$base/home/.config/tsukumogami" "$base/home/.koto/requests" "$base/home/.koto/sessions/anchor-x" \
+  "$base/home/.claude/projects/p" "$base/home/.claude/sessions" "$base/home/.claude/jobs/11111111/tmp" \
+  "$base/$ws/.niwa/sessions" "$base/$ws/.niwa/answers" "$base/$ws/.niwa-launch" "$base/$ws/.niwa-lineage" "$base/$ws/unit/.niwa" "$base/$ws/unit/public"
+cp "$scripts"/*.sh "$base/$ws/.niwa/answers/"
+printf 'on\nkoto 900.62.0\n' >"$base/home/.config/tsukumogami/remove-finished-sessions"
+: >"$base/$ws/.niwa-launch/x" # niwa keeps other files there too
+
+fk=$base/home/fake
+jq -nc --arg w "anchor-$W" --arg m "anchor-$M" \
+  '{session: $w, via: $w, origin: {state: "dispatched", dispatcher: $m, dispatcher_kind: "anchor"}}' >"$fk/origin"
+jq -nc --arg m "anchor-$M" --arg s "finished:$W" '{v: 1, session: $m, decisions: [{id: "d1", status: "in-effect",
+  decision: {id: "d1", kind: "judgment", outcome: "settled", subject: {what: $s}, time: "2026-01-02T12:00:00.123456Z"}}]}' >"$fk/word"
+jq -nc --arg w "anchor-$W" '{v: 1, at: $w, questions: []}' >"$fk/questions"
+echo cloud >"$fk/backend"
+echo '{"sessions": [{"id": "anchor-x", "kind": "anchor"}]}' >"$fk/runs"
+echo '{"type":"anchor_started","payload":{}}' >"$base/home/.koto/sessions/anchor-x/koto-anchor-x.state.jsonl"
+echo "not needed" >"$fk/needed"
+echo "koto 900.62.0 (0123abc 2026-01-01T00:00:00Z)" >"$fk/version"
+mkdir -p "$fk/anchor-$W"
+echo '{"origin":{"store":{"kind":"cloud"}}}' >"$fk/anchor-$W/koto-anchor-$W.state.jsonl"
+echo '{"data":{"b0":{"open":{"nodes":[]},"merged":{"nodes":[{"isCrossRepository":false}]}}}}' >"$fk/gh"
+
+# line TYPE TIME JQ: one transcript line.
+line() { jq -nc --arg t "$1" --arg at "$2" "{type: \$t, timestamp: \$at, isSidechain: false} + ($3)"; }
+{
+  line user 2026-01-02T10:00:00.000Z '{message: {role: "user", content: "do the work"}}'
+  line assistant 2026-01-02T10:01:00.000Z '{message: {role: "assistant", stop_reason: "tool_use", content: []}}'
+  line user 2026-01-02T10:02:00.000Z '{toolUseResult: {}, message: {role: "user", content: [{type: "tool_result"}]}}'
+  line assistant 2026-01-02T11:00:00.000Z '{message: {role: "assistant", stop_reason: "end_turn", content: [{type: "text", text: "done"}]}}'
+  line system 2026-01-02T11:00:01.000Z '{subtype: "turn_duration"}'
+} >"$base/home/.claude/projects/p/$W.jsonl"
+
+jq -n --arg w "$W" --arg m "$M" --arg d "$D" '{session_id: $w, instance_name: "unit", instance_path: "INST", ephemeral: true,
+  origin: "dispatch", session_name: "worker_one", dispatch_id: $d, parent_session_id: $m, dispatch_role: "worker"}' \
+  >"$base/$ws/.niwa/sessions/$W.json"
+jq -n --arg w "$W" --arg d "$D" '{schema: "niwa.launch/v1", dispatch_id: $d, session_id: $w, session_name: "worker_one",
+  dispatch_role: "worker", attribution: {kind: "agent"}}' >"$base/$ws/.niwa-launch/$D.json"
+jq -nc --arg w "$W" --arg m "$M" '{schema: "niwa.lineage.entry/v1", session_id: $w, parent_session: {id: $m, source: "keyed"}}' \
+  >"$base/$ws/.niwa-lineage/$D.json"
+jq -n '{schema: "niwa.retire/v1", instance_name: "unit", marked_by: {writer: "over"}}' >"$base/$ws/unit/.niwa/retired.json"
+jq -n --arg w "$W" '{sessionId: $w, resumeSessionId: $w, state: "done", tempo: "idle", updatedAt: "2026-01-02T11:00:01.123Z"}' >"$base/home/.claude/jobs/11111111/state.json"
+echo '{"at":"2026-01-02T11:00:00Z","state":"done"}' >"$base/home/.claude/jobs/11111111/timeline.jsonl"
+echo "a note" >"$base/home/.claude/jobs/11111111/tmp/note.md"
+
+clone=$base/$ws/unit/public/alpha
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+git init -q "$clone"
+g() { git -C "$clone" -c user.name=t -c user.email=t@example.invalid "$@"; }
+g commit -q --allow-empty -m one
+g branch -M main
+g remote add origin https://github.com/example/alpha.git
+g update-ref refs/remotes/origin/main HEAD
+g symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+g branch work
+unset GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+
+# start: a fresh copy of it, with the names below pointing into the copy.
+start() {
+  chmod -R u+rwx "$work/case" 2>/dev/null
+  rm -rf "$work/case"
+  cp -R "$base" "$work/case"
+  home=$work/case/home
+  root=$work/case/$ws
+  inst=$root/unit
+  fake=$home/fake
+  switch=$home/.config/tsukumogami/remove-finished-sessions
+  sess=$root/.niwa/sessions/$W.json
+  # shellcheck disable=SC2034 # the cases' own text uses these two
+  launch=$root/.niwa-launch/$D.json
+  # shellcheck disable=SC2034
+  script=$home/.claude/projects/p/$W.jsonl
+  notes=$home/.claude/jobs/11111111/tmp
+  store=$home/.local/share/finished-session-notes
+  copy=$store/worker_one
+  memory=$home/.local/state/tsukumogami/kept-sessions
+  path=$stand:$tools
+  ids=$W
+  aged=yes
+  backend=
+  unset niwa niwa_name
+  state=$home/.claude/jobs/11111111/state.json
+  timeline=$home/.claude/jobs/11111111/timeline.jsonl
+  edit "$sess" '.instance_path = $p' --arg p "$inst"
+}
+# edit FILE FILTER [ARGS]: changes a JSON file in place.
+edit() {
+  local f=$1 q=$2
+  shift 2
+  jq "$@" "$q" "$f" >"$work/edited" && cat "$work/edited" >"$f"
+}
+# request STATE [FILTER]: a koto request that the manager's run `lead` opened and
+# the worker answered, in place of the manager's word. The shape is that of
+# `koto request get`.
+request() {
+  jq -nc --arg m "anchor-$M" '{v: 1, session: $m, decisions: []}' >"$fake/word"
+  mkdir -p "$home/.koto/requests/r1" "$home/.koto/sessions/lead"
+  echo '{"workflow":"lead"}' >"$home/.koto/sessions/lead/koto-lead.state.jsonl"
+  printf '{"type":"request.leg_bound","harness_id":"%s"}\n{"type":"request.leg_result","timestamp":"2026-01-02T11:00:00Z","payload":{"leg_name":"work"}}\n{"type":"request.closed","timestamp":"2026-01-02T12:00:00Z"}\n' "$W" \
+    >"$home/.koto/requests/r1/request.jsonl"
+  jq -nc --arg w "$W" --arg s "$1" '{request_id: "r1", request_state: $s,
+    requested_by: "lead", coordinator_of_record: "lead",
+    close_disposition: (if $s == "closed" then "all_resolved" else null end),
+    leg_counts: {total: 1, open: 0, resolved: 1, abandoned: 0}, revision: 4,
+    legs: {work: {name: "work", declaration: {role: "work"}, disposition: "resolved", bound_child: "r1", attach: "self",
+      bound_by: {harness_id: $w, anchor: "anchor-\($w)", label: "observed"}, bound_superseded: false,
+      result: {status: "success", summary: "completed at done", payload: {outcome: "pr_ready"}},
+      result_source: "promoted", result_final_state: "done",
+      promoted_by: {harness_id: $w, anchor: "anchor-\($w)", label: "observed"},
+      different_driver: false, abandoned_rationale: null, progress: []}}} | '"${2:-.}" >"$fake/request"
+}
+
+# run SCRIPT ARGS...: as niwa runs it, from the workspace root with a fixed
+# environment. The reason is left in $said and the status in $rc.
+run() {
+  local s=$1 f
+  shift
+  # The session's own files are old, except in the cases about their age.
+  if [ -n "$aged" ]; then
+    for f in "$state" "$timeline" "$sess"; do
+      if [ -f "$f" ] && [ ! -L "$f" ]; then touch -t 202601021100 "$f"; fi
+    done
+  fi
+  said=$(cd "$root" && env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
+    NIWA_REMOVE_STEP="${step-reap}" NIWA_REMOVE_SESSIONS_ENDED="${ended-}" CLAUDE_CODE_SESSION_ID="${me-$M}" \
+    "${niwa_name-NIWA_VERSION}=${niwa-900.71.0}" "${token_name-GH_TOKEN}=${token-made-up}" GH_HOST="${gh_host-}" KOTO_HOME="${koto_home-}" KOTO_SESSION_BACKEND="${backend-}" \
+    "$shell" ".niwa/answers/$s" "$@" 2>"$work/err"
+    exit $?)
+  rc=$?
+  last=$(printf '%s\n' "$said" | tail -n 1)
+}
+# sibling NAME ID: another finished session, that the same manager started.
+sibling() {
+  local j=$home/.claude/jobs/${2%%-*} f
+  cp -R "$root/unit" "$root/$1"
+  jq --arg n "$1" --arg i "$2" --arg p "$root/$1" '.session_id = $i | .dispatch_id = $i | .instance_name = $n | .session_name = "worker_" + $n
+    | .instance_path = $p' "$sess" >"$root/.niwa/sessions/$2.json"
+  jq --arg n "$1" --arg i "$2" '.session_id = $i | .dispatch_id = $i | .session_name = "worker_" + $n' "$launch" >"$root/.niwa-launch/$2.json"
+  jq -c --arg i "$2" '.session_id = $i' "$root/.niwa-lineage/$D.json" >"$root/.niwa-lineage/$2.json"
+  cp "$script" "$home/.claude/projects/p/$2.jsonl"
+  cp -R "$home/.claude/jobs/11111111" "$j"
+  jq --arg i "$2" '.sessionId = $i | del(.resumeSessionId)' "$state" >"$j/state.json"
+  touch -t 202601021100 "$j/state.json" "$j/timeline.jsonl" "$root/.niwa/sessions/$2.json"
+  mkdir "$fake/anchor-$2"
+  cp "$fake/anchor-$W/koto-anchor-$W.state.jsonl" "$fake/anchor-$2/koto-anchor-$2.state.jsonl"
+  for f in origin questions; do sed "s/$W/$2/g" "$fake/$f" >"$fake/$f.anchor-$2"; done
+  edit "$fake/word" '.decisions += [.decisions[0] | .id = $n | .decision.id = $n | .decision.subject.what = "finished:" + $i]' --arg n "$1" --arg i "$2"
+  echo "$2" >"$work/case/ids.$1"
+}
+# pass NAME...: what niwa does in one pass over these instances, one after the
+# other: the answers are in $work/case/said.<name>. The commands in $then run
+# after the first of them.
+pass() {
+  echo "$W" >"$work/case/ids.unit"
+  touch -t 202601021100 "$state" "$timeline" "$sess"
+  printf '%s\n' "${then-}" >"$work/case/then"
+  (cd "$root" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_VERSION=900.71.0 NIWA_REMOVE_STEP=reap "$shell" -c '
+    shell=$1
+    shift
+    for u in "$@"; do
+      read -r NIWA_SESSION_IDS <"../ids.$u"
+      NIWA_REMOVE_PATH=$PWD/$u
+      export NIWA_SESSION_IDS NIWA_REMOVE_PATH
+      "$shell" .niwa/answers/before-remove.sh >"../said.$u" 2>>../said.err
+      echo "$?" >>"../said.$u"
+      [ ! -e ../then ] || { . ../then; rm ../then; }
+    done' pass "$shell" "$@")
+}
+# answered NAME STATUS REASON: what one of them got as its answer.
+answered() {
+  cases=$((cases + 1))
+  local got
+  got=$(tail -n 2 "$work/case/said.$1" | tr '\n' '|')
+  case $got in "$3"*"|$2|") ;; *) fail "$1 got: $got" ;; esac
+  [ ! -s "$work/case/said.err" ] || fail "wrote to standard error: $(head -n 2 "$work/case/said.err")"
+}
+# ago SECONDS FILE...: the files were last changed that long ago. The rest of
+# the three are old, and all keep their times.
+ago() {
+  local at=$(($(date +%s) - $1)) stamp
+  shift
+  stamp=$(date -d "@$at" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$at" +%Y%m%d%H%M.%S)
+  touch -t 202601021100 "$state" "$timeline" "$sess"
+  touch -t "$stamp" "$@"
+  aged=
+}
+# standin FILE: writes a program of the tests' own there, from standard input.
+# The folders it goes to also hold links to the system's programs, so it makes a
+# new file or none: it never writes through a link.
+standin() {
+  rm -f "$1"
+  if ! (set -C && cat >"$1") 2>/dev/null || [ -L "$1" ]; then
+    echo "FAIL: the stand-in $1 can't be written"
+    kill -TERM "$$"
+    exit 1
+  fi
+  chmod +x "$1"
+}
+# its_grep: after "without grep", a grep whose list of counts lacks a file.
+its_grep() {
+  { echo '#!/bin/sh'; echo "case \$1 in -rcF) $(command -v grep) \"\$@\" | $(command -v sed) '/r1/d' ;; *) exec $(command -v grep) \"\$@\" ;; esac"; } | standin "$work/min/grep"
+}
+# its PROGRAM CODE: CODE runs in its place, with the program itself as $real and
+# a file of its own as $n.
+its() {
+  without "$1"
+  printf '#!/bin/sh\nreal=%s\nn=%s\n%s\n' "$tools/$1" "$work/case/n" "$2" | standin "$work/min/$1"
+}
+# breaks PROGRAM [N STATUS [LINES]]: PROGRAM fails once git has listed a clone's
+# branches; with N, only its Nth call from then on prints nothing and ends so,
+# or with LINES prints only so many lines of what it should and then ends so.
+breaks() {
+  without git
+  rm -f "$work/min/$1"
+  real=$(command -v "$1")
+  {
+    echo '#!/bin/sh'
+    echo "case \$* in *for-each-ref*) echo 0 >'$work/case/listed' ;; esac"
+    echo "exec $(command -v git) \"\$@\""
+  } | standin "$work/min/git"
+  {
+    echo '#!/bin/sh'
+    echo "if [ -e '$work/case/listed' ]; then"
+    echo "  read -r c <'$work/case/listed'; c=\$((c + 1)); echo \$c >'$work/case/listed'"
+    echo "  [ '${2-}' != '' ] || exit 1"
+    echo "  [ \$c != '${2-}' ] || { [ '${4-}' = '' ] || $real \"\$@\" | $tools/head -n '${4-}'; exit ${3-1}; }"
+    echo "fi"
+    echo "exec $real \"\$@\""
+  } | standin "$work/min/$1"
+}
+# its_stat BODY: a stat of its own in place of the system's.
+its_stat() {
+  without stat
+  { echo '#!/bin/sh'; echo "$1"; } | standin "$work/min/stat"
+}
+fail() {
+  fails=$((fails + 1))
+  echo "FAIL ($shell): $name: $1"
+}
+# expect STATUS REASON: the status, and what the reason starts with.
+expect() {
+  cases=$((cases + 1))
+  [ "$rc" = "$1" ] || fail "exit $rc, not $1 (said: $last)"
+  case $last in "$2"*) ;; *) fail "said \"$last\", not \"$2...\"" ;; esac
+  [ -n "${whole_path-}" ] || [ "${#last}" -le 200 ] || fail "the reason is longer than the 200 characters niwa keeps"
+  [ ! -s "$work/err" ] || fail "wrote to standard error: $(head -n 2 "$work/err")"
+  [ -z "$(find "$work/case" -maxdepth 1 -name 'niwa-over.*')" ] || fail "left its temporary folder behind"
+}
+# over NAME STATUS REASON [CHANGE]: over.sh's answer after CHANGE.
+over() { mode_case over "$@"; }
+# late: the same for the check right before a removal.
+late() { mode_case late "$@"; }
+mode_case() {
+  name="$1: $2"
+  start
+  [ -z "${5-}" ] || eval "$5"
+  run over.sh "$1"
+  expect "$3" "$4"
+}
+now_ok="not switched on here"
+unsure="couldn't check:"
+# shellcheck disable=SC2088  # printed like this
+badswitch="$unsure ~/.config/tsukumogami/remove-finished-sessions can't be used:"
+not="not finished:"
+
+# runlog RUN FROM TO PAYLOAD: what koto keeps of a run: how it ended and its result.
+runlog() {
+  mkdir -p "$home/.koto/sessions/$1"
+  log=$home/.koto/sessions/$1/koto-$1.state.jsonl
+  jq -nc --arg f "$2" --arg t "$3" --argjson p "$4" '{type: "transitioned", payload: {from: "entry", to: $f}},
+    {type: "transitioned", payload: {from: $f, to: $t}}, {type: "request_store.result", payload: {result: {payload: $p}}}' >"$log"
+}
+# auto: a session nobody spoke for. Its run r1 ended as done with pull request 5.
+auto() {
+  printf 'on\nkoto 900.62.0\nautomatic\n' >"$switch"
+  edit "$fake/word" '.decisions = []'
+  jq -nc --arg d "$inst/public/alpha" '{excluded_remote_only: 0, sessions: [
+    {id: "anchor-x", kind: "anchor", status: "running", state: "open", execution_dir: $d, parent_workflow: null, finished_at: "2026-01-02T11:00:00Z"},
+    {id: "r1", status: "terminal", state: "done", execution_dir: $d, parent_workflow: null, created_at: "2026-01-02T10:05:00.5Z",
+      finished_at: "2026-01-02T10:50:00.5Z"}]}' >"$fake/runs"
+  runlog r1 ci_monitor "done" '{"pr": "https://github.com/example/alpha/pull/5"}'
+  one MERGED '"2026-01-02T12:00:00Z"'
+}
+merges() { printf '{"data":{"r0":%s}}\n' "$1" >"$fake/gh.merges"; }
+# one STATE TIME: the pull request a run named.
+one() { merges "{\"one\":{\"state\":\"$1\",\"mergedAt\":$2,\"headRefOid\":\"x\",\"isCrossRepository\":false}}"; }
+# blocked: the same, but r1 ended as done_blocked on the branch work, and what
+# was merged is the last commit there.
+blocked() {
+  auto
+  git -C "$inst/public/alpha" symbolic-ref HEAD refs/heads/work
+  edit "$fake/runs" '.sessions[1].state = "done_blocked"'
+  runlog r1 ci_monitor done_blocked '{}'
+  merges "{\"merged\":{\"nodes\":[{\"state\":\"MERGED\",\"mergedAt\":\"2026-01-02T12:00:00Z\",\"isCrossRepository\":false,
+    \"headRefOid\":\"$(git -C "$inst/public/alpha" rev-parse work)\"}]}}"
+}
+# hours N: the time N hours ago.
+hours() { jq -nr --argjson h "$1" 'now - $h * 3600 | todate'; }
+
+# shellcheck disable=SC2016,SC2034  # changes are evaluated in mode_case
+suite() {
+  # --- Finished, in both ways it can be recorded ---
+  over "the manager says so" 0 "finished: the session that started it says so"
+  over "a closed request" 0 "finished: its koto request is closed" 'request closed'
+  late "the manager says so" 0 "finished: the session that started it says so"
+  late "a closed request and a merged pull request" 0 "finished: its koto request is closed" 'request closed'
+  over "niwa names it with a trailing slash" 0 "finished:" 'inst=$inst/'
+
+  # --- The last check, which reads this machine's copy ---
+  mode_case last "the manager says so" 0 "finished: the session that started it says so"
+  mode_case last "a run that ended as done" 0 "finished: its koto runs ended" auto
+  mode_case last "a question that came up since" 2 "$not a question" \
+    'cp "$fake/questions" "$fake/questions.shared"; edit "$fake/questions" ".questions = [{id: \"q1\"}]"; cp "$fake/questions" "$fake/questions.local"'
+  mode_case last "a message that came since" 2 "$not a message to it was still waiting" \
+    'line queue-operation 2026-01-02T12:30:00.000Z "{operation: \"enqueue\", content: \"one more thing\"}" >>"$script"'
+  mode_case last "its transcript can't be read" 2 "$unsure" 'echo "{" >>"$script"'
+  mode_case last "koto can't read all of its records" 2 "$unsure koto can't read all" 'edit "$fake/questions" ".unread = [{reason: \"x\"}]"'
+  mode_case last "switched off since" 2 "$now_ok: removing finished sessions was switched off again" 'rm "$switch"'
+  name="last: what it asks"
+  start
+  auto
+  run over.sh last
+  grep "^shared" "$fake/calls" | grep -qvx "shared version" && fail "read the shared store"
+  [ ! -e "$fake/gh.calls" ] || fail "asked GitHub"
+
+  # --- What a killed run left behind ---
+  name="over: old temporary folders"
+  start
+  mkdir "$work/case/niwa-over.abcdef"
+  echo x >"$work/case/niwa-over.abcdef/x"
+  touch -t 202601021100 "$work/case/niwa-over.abcdef"
+  run over.sh
+  expect 0 "finished:"
+
+  # --- Every number has one place, at the top of over.sh ---
+  number() { sed "s/^$1=[0-9]*/$1=$2/" "$scripts/over.sh" >"$root/.niwa/answers/over.sh"; }
+  over "other hours of quiet" 2 "$not its last work was less than 900000 hours ago" 'auto; number idle_hours 900000'
+  over "fewer hours of quiet" 0 "finished:" 'auto; number idle_hours 2; edit "$fake/runs" ".sessions[1].finished_at = \"$(hours 3)\""'
+  over "as many hours as now" 2 "$not its last work was less than 6 hours ago" 'auto; edit "$fake/runs" ".sessions[1].finished_at = \"$(hours 3)\""'
+  over "other hours for a request nobody closed" 2 "$not its koto request was never closed; if" 'request open; auto; number request_hours 900000'
+  over "other minutes" 2 "$not its files changed in the last 99999999 minutes" 'number quiet_minutes 99999999'
+
+  # --- koto's version ---
+  for m in over late; do
+    for how in "true" "request closed" "auto" "blocked"; do
+      mode_case "$m" "no koto line in the switch file: $how" 2 \
+        "kept: finished, but nothing is removed until the switch file names the koto version this needs; docs/finished-sessions.md says which fixes it has to hold" \
+        "$how; grep -v '^koto ' \"\$switch\" >\"\$work/new\"; cat \"\$work/new\" >\"\$switch\""
+      # This one lists too little, so nothing goes with it.
+      mode_case "$m" "koto 900.61.1: $how" 2 \
+        "kept: finished, but removing it needs koto 900.62.0 or later, and this machine has 900.61.1" \
+        "$how; echo 'koto 900.61.1 (0123abc 2026-01-01T00:00:00Z)' >\"\$fake/version\""
+    done
+    for v in 900.61.99 900.9.0 0.0.0 900.62.0-rc.1 900.61.9-dev 900.7.100; do
+      mode_case "$m" "koto $v is older" 2 "kept: finished, but removing it needs koto 900.62.0 or later" \
+        "echo 'koto $v (0123abc 2026-01-01T00:00:00Z)' >\"\$fake/version\""
+    done
+    for v in 900.62.0 900.62.7 900.100.0 901.0.0 900.62.1-rc.1 900.63.0-dev 901.0.0-rc.1; do
+      mode_case "$m" "koto $v is new enough" 0 "finished:" "echo 'koto $v (0123abc 2026-01-01T00:00:00Z)' >\"\$fake/version\""
+    done
+    mode_case "$m" "a later version is asked for" 2 "kept: finished, but removing it needs koto 900.62.3 or later" \
+      'printf "on\nkoto 900.62.3\n" >"$switch"'
+    mode_case "$m" "the koto line stands at the end" 0 "finished:" 'printf "on\nkeep worker_two\nkoto 900.9.12\n" >"$switch"'
+    for v in "" "koto" "koto 900.62.0" "koto 900.62.0 (0123abc" "koto 900.62 (0123abc x)" "koto 900.62.0.1 (0123abc x)" "koto -rc.1 (0123abc x)" \
+      "koto v900.62.0 (0123abc x)" "koto  (0123abc x)" "koto 900..62 (0123abc x)" "koto 9999999.0.0 (0123abc x)" "other 900.62.0 (0123abc x)"; do
+      mode_case "$m" "koto's version is '$v'" 2 "$unsure koto's version" "echo '$v' >\"\$fake/version\""
+    done
+    mode_case "$m" "koto's version fails" 2 "$unsure koto's version" 'echo 3 >"$fake/version.rc"'
+    mode_case "$m" "koto's version is cut off" 2 "$unsure koto's version" 'printf "koto 900.62.0 (0123abc x)" >"$fake/version"'
+  done
+
+  # The script names the oldest one that may be used, and nothing else does.
+  oldest=$(sed -n 's/^oldest_koto=\([0-9.]*\).*/\1/p' "$scripts/over.sh")
+  name="the oldest koto is named once"
+  cases=$((cases + 1))
+  case $oldest in *.*.*) ;; *) fail "over.sh doesn't name it: $oldest" ;; esac
+  [ "$(cat "$scripts"/*.sh | grep -cF -e "$oldest" -e oldest_koto=)" = 1 ] || fail "$oldest stands in more than one line of the scripts"
+  two=${oldest#*.}
+  two=${two%.*}
+  before=${oldest%%.*}.$((two - 1)).1
+  later=${oldest%%.*}.$((two + 1)).0
+  # kotos LINE HAS: the line in the switch file, and the koto on this machine.
+  kotos() {
+    printf 'on\nkoto %s\nautomatic\n' "$1" >"$switch"
+    echo "koto $2 (0123abc 2026-01-01T00:00:00Z)" >"$fake/version"
+  }
+  for m in over late last full; do
+    for how in true "request closed" auto; do
+      mode_case "$m" "the line says koto $before, and so does koto: $how" 2 \
+        "kept: finished, but removing it needs koto $oldest or later, and this machine has $before" "$how; kotos $before $before"
+      mode_case "$m" "the line says koto $before, and koto is $oldest: $how" 0 "finished:" "$how; kotos $before $oldest"
+      mode_case "$m" "the line says koto $later, and koto is $oldest: $how" 2 \
+        "kept: finished, but removing it needs koto $later or later, and this machine has $oldest" "$how; kotos $later $oldest"
+    done
+    mode_case "$m" "the line says koto 0.0.1, and koto is $before" 2 "kept: finished, but removing it needs koto $oldest or later" "kotos 0.0.1 $before"
+    mode_case "$m" "the line says koto $before, and koto is $oldest-rc.1" 2 "kept: finished, but removing it needs koto $oldest or later" "kotos $before $oldest-rc.1"
+    mode_case "$m" "the line says koto $oldest, and so does koto" 0 "finished:" "kotos $oldest $oldest"
+    mode_case "$m" "the line says koto $later, and so does koto" 0 "finished:" "kotos $later $later"
+  done
+  mode_case store "the line and koto are $before" 0 "the store is fine" "kotos $before $before"
+  name="before-remove: the line and koto are $before, in a pass"
+  start
+  kotos "$before" "$before"
+  run before-remove.sh
+  expect 2 "kept: finished, but removing it needs koto $oldest or later"
+  [ ! -e "$store" ] || fail "copied notes"
+  for s in cleanup destroy retire reset; do
+    name="before-remove: the line and koto are $before, by hand, for $s"
+    step=$s run before-remove.sh
+    expect 0 ""
+  done
+  for bad in "koto " "koto" "koto 900.62" "koto 900.62.0 " "koto  900.62.0" "koto v900.62.0" "koto 900.62.0-rc.1" "koto >=900.62.0" "Koto 900.62.0" "koto 900.62.x"; do
+    over "an unreadable koto line: '$bad'" 2 "$badswitch line 2" "printf 'on\n%s\n' '$bad' >\"\$switch\""
+    late "an unreadable koto line: '$bad'" 2 "$badswitch line 2" "printf 'on\n%s\n' '$bad' >\"\$switch\""
+  done
+  late "two koto lines" 2 "$unsure" 'echo "koto 900.1.0" >>"$switch"'
+  late "a koto line that was cut off" 2 "$badswitch its last line" 'printf "on\nkoto 900.62.0" >"$switch"'
+
+  # --- The switch ---
+  # Off, or without the file, nothing at all is looked at: this works without
+  # any of the programs that could, and writes nothing.
+  for off in 'echo off >"$switch"' 'printf "off\nkoto 900.62.0\nautomatic\nkeep worker_two\n" >"$switch"' 'rm "$switch"' 'rm -r "$home/.config"'; do
+    for how in true auto blocked "request closed" "request open; auto"; do
+      over "$how, then $off" 2 "$now_ok: removing finished sessions is switched off" "$how; $off"
+      late "$how, then $off" 2 "$now_ok: removing finished sessions was switched off again" "$how; $off"
+      mode_case last "$how, then $off" 2 "$now_ok: removing finished sessions was switched off again" "$how; $off"
+    done
+    name="looks at nothing, after: $off"
+    for m in over late last; do
+      start
+      eval "$off"
+      rm -rf "$work/min"
+      mkdir "$work/min"
+      path=$work/min
+      [ "$(id -u)" = 0 ] || chmod 000 "$script" "$inst" "${notes%/tmp}"
+      find "$work/case" -print 2>/dev/null | sort >"$work/before"
+      said=$(cd "$root" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
+        "$(command -v "$shell")" .niwa/answers/over.sh "$m" 2>"$work/err")
+      rc=$?
+      last=$said
+      expect 2 "$now_ok: removing finished sessions"
+      find "$work/case" -print 2>/dev/null | sort >"$work/after"
+      cmp -s "$work/before" "$work/after" || fail "$m wrote something: $(diff "$work/before" "$work/after")"
+    done
+    name="before-remove: switched off since it was marked, by: $off"
+    start
+    run over.sh over
+    expect 0 "finished:"
+    eval "$off"
+    run before-remove.sh
+    expect 2 "$now_ok: removing finished sessions was switched off again"
+    [ ! -e "$store" ] || fail "copied its notes"
+  done
+  # A listing reads on while it's off, but never without a keep list.
+  mode_case full "switched off" 0 "finished:" 'printf "off\nkoto 900.62.0\n" >"$switch"'
+  mode_case automatic "switched off" 0 "finished: its koto runs ended" 'auto; printf "off\nkoto 900.62.0\n" >"$switch"'
+  mode_case full "no switch file" 2 "$unsure there's no file with this machine's keep list" 'rm "$switch"'
+  mode_case automatic "no switch file" 2 "$unsure there's no file with this machine's keep list" 'auto; rm "$switch"'
+  for m in over late last full automatic; do
+    for bad in "" "Off" "off " "yes" "keep worker_two" "on off" "automatic"; do
+      mode_case "$m" "the first line is '$bad'" 2 "$badswitch line 1 isn't on or off" "auto; printf '%s\n' '$bad' >\"\$switch\""
+    done
+    mode_case "$m" "off, and a line that can't be read" 2 "$badswitch line 2 isn't one" 'printf "off\nkep worker_two\n" >"$switch"'
+  done
+  # --- The line that says koto's store is a shared one ---
+  nostore="$unsure koto's shared store isn't set here"
+  for first in on off; do
+    mode_case store "$first: no line about the store" 0 "the store is fine" "echo $first >\"\$switch\""
+    mode_case store "$first: a shared store, and it's set" 0 "the store is fine" "printf '$first\nstore shared\n' >\"\$switch\"; backend=cloud"
+    mode_case store "$first: a shared store, and nothing is set" 2 "$nostore" "printf '$first\nstore shared\n' >\"\$switch\""
+    mode_case store "$first: a shared store, and the local one is set" 2 "$nostore" "printf '$first\nstore shared\n' >\"\$switch\"; backend=local"
+    mode_case store "$first: a shared store, set to something else" 2 "$nostore" "printf '$first\nstore shared\n' >\"\$switch\"; backend=clouds"
+    mode_case store "$first: a shared store, and koto's home is set too" 2 "$nostore" \
+      "printf '$first\nstore shared\n' >\"\$switch\"; backend=cloud; koto_home=\$home/.koto"
+    koto_home=
+  done
+  mode_case store "no switch file" 0 "the store is fine" 'rm "$switch"'
+  mode_case store "the switch file is empty" 2 "$badswitch it's empty" ': >"$switch"'
+  mode_case store "the switch file is a folder" 2 "$badswitch it isn't a file" 'rm "$switch"; mkdir "$switch"'
+  mode_case store "nobody ever had a folder for it" 0 "the store is fine" 'rm -r "${switch%/*}"'
+  mode_case store "a line that was cut off" 2 "$badswitch its last line has no line end" 'printf "on\nkeep worker_o" >"$switch"'
+  mode_case store "two koto versions" 2 "$badswitch it names more than one" 'printf "on\nkoto 900.62.0\nkoto 900.63.0\n" >"$switch"'
+  if [ "$(id -u)" != 0 ]; then
+    mode_case store "a switch file it can't read" 2 "$badswitch it isn't a file" 'chmod 000 "$switch"'
+    mode_case store "a switch folder it can't read" 2 "$badswitch its folder" 'chmod 000 "${switch%/*}"'
+  fi
+  # A removal by hand asks this alone. The keep list is for the clean-up that
+  # runs by itself: no name on it holds a removal by hand.
+  for first in on off; do
+    for more in "" "store shared"; do
+      for k in worker_gone worker_one unit; do
+        to_file="printf '%s\n' $first 'keep $k' ${more:+'$more'} >\"\$switch\"; backend=cloud"
+        what="$first, ${more:-no line about the store}, and the keep list names $k"
+        mode_case store "$what" 0 "the store is fine" "$to_file"
+        name="before-remove: retired by a manager: $what"
+        start
+        eval "$to_file"
+        edit "$inst/.niwa/retired.json" '.marked_by.writer = "retire"'
+        run before-remove.sh
+        expect 0 ""
+      done
+    done
+  done
+  for m in store over late last full automatic; do
+    for bad in "store" "store local" "store share" "store  shared" "store shared " " store shared" "Store shared" "store shared x"; do
+      mode_case "$m" "a line about the store written wrongly: '$bad'" 2 "$badswitch line 3 isn't one" "backend=cloud; echo '$bad' >>\"\$switch\""
+    done
+  done
+  for m in late last full automatic; do
+    mode_case "$m" "a shared store, and it's set" 0 "finished:" 'echo "store shared" >>"$switch"; auto; echo "store shared" >>"$switch"; backend=cloud'
+    mode_case "$m" "a shared store, and nothing is set" 2 "$nostore" 'auto; echo "store shared" >>"$switch"'
+  done
+  # niwa asks this one without any settings.
+  over "a shared store, and nothing is set" 0 "finished:" 'echo "store shared" >>"$switch"'
+  name="store: what it asks"
+  start
+  run over.sh store
+  [ ! -e "$fake/args" ] || fail "asked koto: $(cat "$fake/args")"
+  over "an empty switch file" 2 "$unsure" ': >"$switch"'
+  over "another word" 2 "$unsure" 'echo yes >"$switch"'
+  over "a blank first line" 2 "$unsure" 'printf "\non\n" >"$switch"'
+  over "a space after on" 2 "$unsure" 'echo "on " >"$switch"'
+  over "a Windows line end" 2 "$unsure" 'printf "on\r\n" >"$switch"'
+  over "on without a line end" 2 "$unsure" 'printf on >"$switch"'
+  late "a keep line that was cut off" 2 "$badswitch its last line has no line end" 'printf "on\nkeep worker_o" >"$switch"'
+  over "a link" 2 "$unsure" 'mv "$switch" "$home/elsewhere"; ln -s "$home/elsewhere" "$switch"'
+  over "a dangling link" 2 "$unsure" 'rm "$switch"; ln -s "$home/nowhere" "$switch"'
+  over "a folder" 2 "$unsure" 'rm "$switch"; mkdir "$switch"'
+  if [ "$(id -u)" != 0 ]; then
+    over "a switch file it can't read" 2 "$unsure" 'chmod 000 "$switch"'
+    over "a switch folder it can't read" 2 "$unsure" 'chmod 000 "${switch%/*}"'
+  fi
+
+  # --- The keep list ---
+  over "another session is on it" 0 "finished:" 'printf "on\nkoto 900.62.0\nkeep worker_two\n" >"$switch"'
+  over "this one is on it" 2 "kept: this machine's keep list" 'printf "on\nkeep worker_two\nkeep worker_one\n" >"$switch"'
+  over "its instance is on it" 2 "kept: this machine's keep list" 'printf "on\nkeep unit\n" >"$switch"'
+  late "this one is on it" 2 "kept: this machine's keep list" 'printf "on\nkeep worker_one\n" >"$switch"'
+  over "the name in its session record is on it" 2 "kept: this machine's keep list" \
+    'printf "on\nkeep worker_new\n" >"$switch"; edit "$sess" ".session_name = \"worker_new\""'
+  # A name that no session has stops the listing only. Otherwise one kept
+  # session that's gone would stop every removal, and nobody would see it.
+  for m in over late last; do
+    mode_case "$m" "a name that no session has is on it" 0 "finished:" 'echo "keep nobody" >>"$switch"'
+  done
+  name="before-remove: a name that no session has is on the keep list"
+  start
+  echo "keep nobody" >>"$switch"
+  run before-remove.sh
+  expect 0 "finished:"
+  # Nothing of a kept session is opened, in any mode: its transcript, its job
+  # folder and its instance can't be read here, and nothing else notices.
+  # locked: the session's own files, out of reach. A stand-in notes each program
+  # that is given one of them.
+  locked() {
+    aged=
+    [ "$(id -u)" = 0 ] || chmod 000 "$script" "$inst/public" "$home/.claude/jobs/11111111"
+    rm -rf "$work/min"
+    mkdir "$work/min"
+    # Not rm: it reads nothing, and it may be a wrapper that looks for the next
+    # rm on PATH, which would be this stand-in again.
+    cp -R "$tools/rm" "$work/min/rm"
+    for p in "$tools"/* "$stand"/*; do
+      [ "${p##*/}" != rm ] || continue
+      printf '#!/bin/sh\ncase "$*" in *"%s"* | *"%s"* | *"%s"*) echo "%s $*" >>"%s" ;; esac\nexec "%s" "$@"\n' \
+        "$script" "$inst/public" "$home/.claude/jobs/11111111" "${p##*/}" "$work/case/opened" "$p" | standin "$work/min/${p##*/}"
+    done
+    path=$work/min
+  }
+  for m in over late last full automatic; do
+    for sw in on off; do
+      case $m:$sw in over:off | late:off | last:off) continue ;; esac
+      for how in true auto blocked "request open"; do
+        name="$m: kept with $sw, and nothing of it is opened: $how"
+        start
+        eval "$how"
+        printf '%s\nkoto 900.62.0\nautomatic\nkeep worker_one\n' "$sw" >"$switch"
+        locked
+        run over.sh "$m"
+        expect 2 "kept: this machine's keep list names it"
+        [ ! -e "$work/case/opened" ] || fail "opened: $(cat "$work/case/opened")"
+        [ ! -e "$fake/calls" ] || fail "asked koto: $(cat "$fake/calls")"
+      done
+    done
+  done
+  name="kept: the stand-ins do notice"
+  start
+  aged=
+  locked
+  [ "$(id -u)" = 0 ] || chmod 644 "$script"
+  run over.sh over
+  [ -e "$work/case/opened" ] || fail "noticed nothing"
+  # Of two sessions in an instance the keep list names the second.
+  name="kept: the second session of an instance"
+  start
+  jq --arg i "$C" '.session_id = $i | .dispatch_id = $i | .session_name = "worker_second"' "$sess" >"$root/.niwa/sessions/$C.json"
+  jq --arg i "$C" '.session_id = $i | .dispatch_id = $i | .session_name = "worker_second"' "$launch" >"$root/.niwa-launch/$C.json"
+  jq -c --arg i "$C" '.session_id = $i' "$root/.niwa-lineage/$D.json" >"$root/.niwa-lineage/$C.json"
+  ids="$W $C"
+  echo "keep worker_second" >>"$switch"
+  locked
+  run over.sh over
+  expect 2 "kept: this machine's keep list names it"
+  [ ! -e "$work/case/opened" ] || fail "opened: $(cat "$work/case/opened")"
+  over "part of a name" 0 "finished:" 'printf "on\nkoto 900.62.0\nkeep worker\n" >"$switch"'
+  for bad in "keep" "keep " "keep  worker_two" "keep worker_two worker_three" "Keep worker_two" "remove worker_two" "# a remark" "" "keep *"; do
+    over "an unreadable line: '$bad'" 2 "$badswitch line 2" 'printf "on\n%s\nkeep worker_two\n" "$bad" >"$switch"'
+  done
+  over "a list, and no name on record" 2 "$unsure" 'printf "on\nkeep worker_two\n" >"$switch"; edit "$launch" "del(.session_name)"'
+
+  # --- Who started it, and as what ---
+  over "a person's session" 2 "kept:" 'edit "$sess" ".origin = \"hook\""'
+  over "not an ephemeral instance" 2 "kept:" 'edit "$sess" ".ephemeral = false"'
+  over "started by a person" 2 "kept: a person" 'edit "$launch" ".attribution.kind = \"person\""'
+  over "nobody recorded as starter" 2 "$unsure it isn't recorded who" 'edit "$launch" "del(.attribution)"'
+  over "an unknown role on record" 2 "$unsure niwa recorded an unknown role" 'edit "$launch" ".dispatch_role = \"helper\""'
+  for m in over late last; do
+    mode_case "$m" "nobody recorded as starter, and on the keep list" 2 "kept: this machine's keep list" \
+      'edit "$launch" "del(.attribution)"; echo "keep worker_one" >>"$switch"'
+    mode_case "$m" "an unknown role, and on the keep list" 2 "kept: this machine's keep list" \
+      'edit "$launch" ".dispatch_role = \"helper\""; echo "keep worker_one" >>"$switch"'
+  done
+  for role in director manager; do
+    over "a $role" 2 "kept:" 'edit "$sess" ".dispatch_role = \"$role\""'
+    over "a $role by its launch record" 2 "kept:" 'edit "$launch" ".dispatch_role = \"$role\""'
+  done
+  over "a coordinator's profile" 2 "kept:" 'edit "$sess" "del(.dispatch_role) | .dispatch_profile = \"coordinator-lean\""'
+  over "a manager's profile" 2 "kept:" 'edit "$sess" "del(.dispatch_role) | .dispatch_profile = \"manager\""'
+  over "no role on record, but a session that started it" 0 "finished:" \
+    'edit "$launch" "del(.dispatch_role)"; edit "$sess" "del(.dispatch_role) | .dispatch_profile = \"worker-lean\""'
+  over "no session on record as having started it" 2 "kept: no session is recorded" 'edit "$sess" "del(.parent_session_id)"'
+  over "an odd one on record" 2 "$unsure" 'edit "$sess" ".parent_session_id = \"someone\""'
+  over "another role" 2 "$unsure" 'edit "$launch" ".dispatch_role = \"config-edit\""'
+  over "another role in the session's record" 2 "$unsure" 'edit "$sess" ".dispatch_role = \"config-edit\""'
+  child='jq -nc --arg w "$W" --arg c "$C" "{session_id: \$c, instance: \"other\", parent_session: {id: \$w, source: \"observed\"}}" >"$root/.niwa-lineage/$C.json"; '
+  ran='echo "{}" >"$home/.claude/projects/p/$C.jsonl"; '
+  for m in over late last; do
+    mode_case "$m" "it started a session that's gone" 0 "finished:" "$child$ran"
+    # One that was sent to another machine never ran here.
+    mode_case "$m" "it started a session that never ran here" 2 "$unsure it isn't known what became of a session that it started" "$child"
+    mode_case "$m" "it started a session whose instance is still here" 2 "$unsure it isn't known" "$child$ran"'mkdir "$root/other"'
+    mode_case "$m" "it started a session whose job folder is still here" 2 "$unsure it isn't known" "$child$ran"'mkdir "$home/.claude/jobs/44444444"'
+    for lacks in session_id instance; do
+      mode_case "$m" "it started a session, and there's no $lacks on record" 2 "$unsure it isn't known" \
+        "$child$ran"'edit "$root/.niwa-lineage/$C.json" "del(.'$lacks')"'
+    done
+    mode_case "$m" "one it started is gone, and another isn't known" 2 "$unsure it isn't known" \
+      "$child$ran"'jq ".session_id = \"$D\"" "$root/.niwa-lineage/$C.json" >"$root/.niwa-lineage/x.json"'
+  done
+  over "an empty record of who started whom" 2 "$unsure" ': >"$root/.niwa-lineage/$C.json"'
+  over "an empty session record" 2 "$unsure" ': >"$root/.niwa/sessions/$C.json"'
+  over "no record of who started whom" 2 "$unsure" 'rm -r "$root/.niwa-lineage"'
+  over "it started a session that's still here" 2 "kept: it started other sessions" \
+    'jq "del(.dispatch_role) | .session_id = \"$C\" | .parent_session_id = \"$W\" | .instance_name = \"other\"" "$sess" >"$root/.niwa/sessions/$C.json"'
+
+  # --- niwa's records ---
+  over "no session named" 2 "$unsure" 'ids='
+  over "a name that isn't an id" 2 "$unsure" 'ids=../../etc'
+  over "no instance named" 2 "$unsure" 'inst='
+  over "no session record" 2 "$unsure" 'rm "$sess"'
+  over "an empty session record" 2 "$unsure" ': >"$sess"'
+  over "half a session record" 2 "$unsure" 'head -c 60 "$sess" >"$work/half"; cat "$work/half" >"$sess"'
+  over "another session's record" 2 "$unsure" 'edit "$sess" ".session_id = \"$C\""'
+  over "a record for another instance" 2 "$unsure" 'edit "$sess" ".instance_path = \"/elsewhere\""'
+  over "no launch record" 2 "$unsure" 'rm "$launch"'
+  over "half a launch record" 2 "$unsure" 'head -c 60 "$launch" >"$work/half"; cat "$work/half" >"$launch"'
+  over "another session's launch record" 2 "$unsure" 'edit "$launch" ".session_id = \"$C\""'
+  over "a broken record beside it" 2 "$unsure" 'echo "{" >"$root/.niwa/sessions/$C.json"'
+  over "a second session that isn't finished" 2 "$unsure" 'ids="$W $C"'
+
+  # --- How it stopped ---
+  over "a usage limit" 2 "kept: a usage limit" \
+    'line assistant 2026-01-02T11:30:00.000Z "{isApiErrorMessage: true, error: \"rate_limit\", message: {stop_reason: \"stop_sequence\"}}" >>"$script"'
+  over "another error" 2 "$not" \
+    'line assistant 2026-01-02T11:30:00.000Z "{isApiErrorMessage: true, error: \"server_error\", message: {stop_reason: \"stop_sequence\"}}" >>"$script"'
+  over "stopped in the middle of a tool" 2 "$not" \
+    'line assistant 2026-01-02T11:30:00.000Z "{message: {stop_reason: \"tool_use\"}}" >>"$script"'
+  over "a prompt it never answered" 2 "$not" \
+    'line user 2026-01-02T11:30:00.000Z "{message: {content: \"one more thing\"}}" >>"$script"'
+  over "a helper's line at the end" 0 "finished:" \
+    'line user 2026-01-02T13:00:00.000Z "{isSidechain: true, message: {content: \"helper\"}}" >>"$script"'
+  over "no transcript" 2 "$unsure" 'rm "$script"'
+  over "an empty transcript" 2 "$unsure" ': >"$script"'
+  over "a transcript that isn't one" 2 "$unsure" 'echo "hello" >"$script"'
+
+  # --- New work after it was called finished ---
+  again="$not something happened after it was called finished: read everything since your last answer, stop it, then record finished again"
+  again_request="$not something happened after its koto request was closed: read everything since your last answer, stop it, then record finished"
+  more='line user 2026-01-02T12:30:00.000Z "{message: {content: \"one more thing\"}}" >>"$script"
+    line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
+  over "a prompt after the word" 2 "$again" "$more"
+  over "a prompt after the request was closed" 2 "$again_request" "request closed; $more"
+  over "a queued prompt after the word" 2 "$again" \
+    'line attachment 2026-01-02T12:30:00.000Z "{attachment: {type: \"queued_command\"}}" >>"$script"
+     line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
+  # The labels are those of real messages and skill texts.
+  over "a message from another session after the word" 2 "$again" \
+    'line user 2026-01-02T12:30:00.000Z "{isMeta: true, turnOrigin: \"peer\", promptSource: \"system\", origin: {kind: \"peer\"},
+       message: {content: \"one more thing\"}}" >>"$script"
+     line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
+  for label in 'turnOrigin: \"peer\"' 'promptSource: \"system\"' 'origin: {kind: \"peer\"}'; do
+    over "a message with only the label $label" 2 "$again" \
+      "line user 2026-01-02T12:30:00.000Z \"{isMeta: true, $label, message: {content: \\\"one more thing\\\"}}\" >>\"\$script\"
+       line assistant 2026-01-02T12:40:00.000Z '{message: {stop_reason: \"end_turn\"}}' >>\"\$script\""
+  done
+  queue() { line queue-operation "$1" "{operation: \"$2\"}" >>"$script"; }
+  over "a message still waiting when the session stopped" 2 "$not a message to it was still waiting" 'queue 2026-01-02T12:30:00.000Z enqueue'
+  over "a message still waiting, though it's older than the word" 2 "$not a message to it was still waiting" 'queue 2026-01-02T11:10:00.000Z enqueue'
+  over "two messages, and one was still waiting" 2 "$not a message to it was still waiting" \
+    'queue 2026-01-02T11:10:00.000Z enqueue; queue 2026-01-02T11:11:00.000Z enqueue; queue 2026-01-02T11:12:00.000Z dequeue'
+  for how in dequeue remove popAll; do
+    over "a message that got its turn: $how" 0 "finished:" "queue 2026-01-02T11:10:00.000Z enqueue; queue 2026-01-02T11:11:00.000Z $how"
+  done
+  # shellcheck disable=SC2016 # its evaluates it
+  for how in 'exit 1' '$real "$@" | /usr/bin/tail -n 1; exit 0'; do
+    over "a message, and a search for it that fails: $how" 2 "$unsure the session's transcript" \
+      "queue 2026-01-02T11:10:00.000Z enqueue; queue 2026-01-02T11:11:00.000Z enqueue; queue 2026-01-02T11:12:00.000Z popAll
+       its grep 'case \"\$*\" in \"-F \"*queue-operation*) $how ;; esac; exec \$real \"\$@\"'"
+  done
+  over "a message, and an unknown word about it" 2 "$unsure" 'queue 2026-01-02T11:10:00.000Z enqueue; queue 2026-01-02T11:11:00.000Z odd'
+  over "a transcript whose last line was cut off" 2 "$unsure" 'printf "{\"type\":\"user\",\"mess" >>"$script"'
+  over "a transcript with a broken line in it" 2 "$unsure" 'echo "{" >"$work/new"; cat "$script" >>"$work/new"; cat "$work/new" >"$script"'
+  over "a long transcript, whose end begins inside a line" 0 "finished:" \
+    '{ line system 2026-01-02T09:00:00.000Z "{x: (\"y\" * 1100000)}"; cat "$script"; } >"$work/new"; cat "$work/new" >"$script"'
+  over "a transcript that's a link" 2 "$unsure" 'mv "$script" "$home/t"; ln -s "$home/t" "$script"'
+  if [ "$(id -u)" != 0 ]; then
+    over "a folder of transcripts it can't read" 2 "$unsure" 'mkdir "$home/.claude/projects/q"; chmod 0 "$home/.claude/projects/q"'
+    over "koto's folder can't be read" 2 "$unsure" 'request open; chmod 0 "$home/.koto"'
+    over "one of koto's requests can't be read" 2 "$unsure" \
+      'request closed; mkdir "$home/.koto/requests/r2"; : >"$home/.koto/requests/r2/request.jsonl"; chmod 0 "$home/.koto/requests/r2/request.jsonl"'
+    late "a folder in the instance can't be read" 2 "$unsure" 'mkdir "$inst/public/beta"; chmod 0 "$inst/public/beta"'
+  fi
+  over "an answer after the word, and only a skill's text before it" 2 "$again" \
+    'line user 2026-01-02T12:30:00.000Z "{isMeta: true, message: {content: \"how to\"}}" >>"$script"
+     line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
+  over "a prompt with a picture after the word" 2 "$again" \
+    'line user 2026-01-02T12:30:00.000Z "{message: {content: [{type: \"image\"}]}}" >>"$script"
+     line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
+  over "a word without a time" 2 "$unsure" 'edit "$fake/word" "del(.decisions[].decision.time)"'
+  over "a word with an odd time" 2 "$unsure" 'edit "$fake/word" ".decisions[].decision.time = \"yesterday\""'
+
+  # --- The manager's word ---
+  over "no word and no request" 2 "$not nobody" 'edit "$fake/word" ".decisions = []"'
+  over "the word taken back" 2 "$not nobody" 'edit "$fake/word" ".decisions[].status = \"reversed\""'
+  # As koto shows a take-back it can't read: the word is still in effect.
+  for m in over late; do
+    mode_case "$m" "the record that takes the word back is damaged" 2 "$unsure koto can't read all of its records" \
+      'edit "$fake/word" ".decisions += [{detail: \"it does not parse\", id: \"000000000002\", reason: \"integrity\", session: \"anchor-$M\", status: \"unreadable\"}]"'
+    mode_case "$m" "a record of the dispatcher has another shape" 2 "$unsure koto can't read all" 'edit "$fake/word" ".decisions += [{status: \"in-effect\"}]"'
+  done
+  over "a word about another session" 2 "$not nobody" 'edit "$fake/word" ".decisions[].decision.subject.what = \"finished:$C\""'
+  # keep TIME: the dispatcher asked to keep it. gone: it's not here any more.
+  keep_it() { edit "$fake/word" ".decisions += [{id: \"d2\", status: \"in-effect\", decision: {id: \"d2\", kind: \"judgment\", outcome: \"settled\",
+    subject: {what: \"keep:$W\"}, time: \"$1\"}}]"; }
+  boss='jq ".session_id = \"$M\" | .session_name = \"manager_one\" | .instance_name = \"other\" | .parent_session_id = null" "$sess" >"$root/.niwa/sessions/$M.json"; '
+  for m in over late last; do
+    mode_case "$m" "kept by the one that started it" 2 "kept: manager_one put it on its keep list at 2026-01-02T13:00 UTC" "$boss"'keep_it 2026-01-02T13:00:00Z'
+    mode_case "$m" "kept by one that's gone since" 2 "kept: the session that started it put it on its keep list at 2026-01-02T13:00 UTC and is gone since, so a person" \
+      'keep_it 2026-01-02T13:00:00Z'
+    mode_case "$m" "kept, and nobody called it finished" 2 "kept:" 'auto; keep_it 2026-01-02T13:00:00Z'
+    mode_case "$m" "kept, and its request is closed" 2 "kept:" 'request closed; keep_it 2026-01-02T13:00:00Z'
+    mode_case "$m" "kept, and it was told something later" 2 "kept:" 'keep_it 2026-01-02T12:10:00Z
+      line user 2026-01-02T12:30:00.000Z "{message: {content: \"wait\"}}" >>"$script"
+      line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
+    mode_case "$m" "kept, and called finished later" 0 "finished:" 'keep_it 2026-01-02T11:30:00Z'
+    mode_case "$m" "kept, and that was taken back" 0 "finished:" 'keep_it 2026-01-02T13:00:00Z; edit "$fake/word" ".decisions[1].status = \"reversed\""'
+    mode_case "$m" "somebody else is kept" 0 "finished:" 'keep_it 2026-01-02T13:00:00Z; edit "$fake/word" ".decisions[1].decision.subject.what = \"keep:$C\""'
+    mode_case "$m" "kept at a time that can't be read" 2 "$unsure" 'keep_it yesterday'
+    mode_case "$m" "kept, and koto can't list it" 2 "$unsure" 'auto; keep_it 2026-01-02T13:00:00Z; echo 1 >"$fake/word.rc"'
+    mode_case "$m" "kept, in a record that's damaged" 2 "$unsure koto can't read all" \
+      'auto; edit "$fake/word" ".decisions = [{status: \"unreadable\", id: \"000000000009\", reason: \"integrity\"}]"'
+  done
+  over "another outcome" 2 "$not nobody" 'edit "$fake/word" ".decisions[].decision.outcome = \"declined\""'
+  over "nobody dispatched it" 2 "$not nobody" 'edit "$fake/origin" ".origin = {state: \"none\"}"'
+  over "a starter koto can't name" 2 "$unsure" 'edit "$fake/origin" ".origin = {state: \"unreadable\"}"'
+  over "an answer about another session" 2 "$unsure" 'edit "$fake/word" ".session = \"anchor-$C\""'
+  for n in origin word; do
+    over "koto fails at $n" 2 "$unsure" 'echo 1 >"$fake/$n.rc"'
+    over "koto prints nothing at $n" 2 "$unsure" ': >"$fake/$n"'
+    over "koto prints half an answer at $n" 2 "$unsure" 'head -c 30 "$fake/$n" >"$work/half"; cat "$work/half" >"$fake/$n"'
+    late "koto warns at $n" 2 "$unsure" 'echo "warning: using the local copy" >"$fake/$n.err"'
+  done
+  late "the word taken back on another machine" 2 "$not nobody" \
+    'cp "$fake/word" "$fake/word.local"; edit "$fake/word" ".decisions[].status = \"reversed\""; cp "$fake/word" "$fake/word.shared"'
+  over "the same, with only the local copy to read" 0 "finished:" \
+    'cp "$fake/word" "$fake/word.local"; edit "$fake/word" ".decisions[].status = \"reversed\""; cp "$fake/word" "$fake/word.shared"'
+
+  # --- A koto request ---
+  over "an open request" 2 "$not its koto request is still open" 'request open'
+  over "a request closed without a result" 2 "$not" 'request closed ".legs.work.result = null"'
+  over "a request that ended in failure" 2 "$not" 'request closed ".legs.work.result.status = \"failure\""'
+  over "a second part that ended in failure" 2 "$not" \
+    'request closed ".legs.more = (.legs.work | .result.status = \"failure\")"'
+  # part STATUS FINAL_STATE OUTCOME: how the session's part in the request ended.
+  part() {
+    request closed ".legs.work |= (.result.status = \"$1\" | .result_final_state = \"$2\" | .result.payload.outcome = \"$3\")"
+  }
+  while read -r a b c; do
+    over "a request whose part ended as $b, $c" 0 "finished:" "part $a $b $c"
+  done <<'EOF'
+success done pr_ready
+success done ready-awaiting-merge
+success merged merged
+success ready_awaiting_merge ready-awaiting-merge
+EOF
+  while read -r a b c; do
+    over "a request whose part ended as $a, $b, $c" 2 "$not its koto request was closed without finished work" "part $a $b $c"
+  done <<'EOF'
+success done_cancelled cancelled
+success abandoned abandoned
+success done_abandonment abandonment
+success done_stopped scope-ended-early
+success done_stopped waiting
+success paused_awaiting_merges paused-awaiting-merges
+success paused_for_review paused-for-review
+success done_full_run scoped
+success done deferred
+failure cancelled cancelled
+failure done_waiting waiting
+failure done_error error
+failure done_blocked error
+failure done_refused refused
+EOF
+  over "a request with a plan and then the work" 0 "finished:" 'request closed ".legs.plan = (.legs.work
+    | .result_final_state = \"done_full_run\" | .result.payload.outcome = \"scoped\")"'
+  over "a request without a payload" 0 "finished:" 'request closed "del(.legs.work.result.payload)"'
+  over "a request closed as blocked" 2 "$not its koto request was closed as blocked" 'part failure done_blocked blocked'
+  over "a request given up after the work" 2 "$not its koto request was closed as abandoned" \
+    'request closed ".close_disposition = \"request_abandoned\""'
+  over "a request without the way it was closed" 2 "$unsure" 'request closed "del(.close_disposition)"'
+  over "a request in another shape" 2 "$unsure" 'request closed ".legs = [.legs.work]"'
+  over "a request it gave up" 2 "$not" 'request closed ".legs.work.disposition = \"abandoned\""'
+  over "a refused result" 2 "$not" 'request closed ".legs.work.result_source = \"refused\""'
+  # --- Whose word a closed request is ---
+  # by FIELD NAME: the request says that this run opened it, or answers for it.
+  by() { edit "$fake/request" ".$1 = \"$2\""; }
+  # closer NAME: whoever closed it gave this name.
+  closer() { edit_lines "$home/.koto/requests/r1/request.jsonl" "if .type == \"request.closed\" then .payload = {disposition: \"all_resolved\", issued_by: \"$1\"} else . end"; }
+  edit_lines() { jq -c "$2" "$1" >"$work/lines" && cat "$work/lines" >"$1"; }
+  # second: its instance has a second session, as after a resume.
+  second() {
+    jq --arg i "$C" '.session_id = $i | .dispatch_id = $i | .session_name = "worker_second"' "$sess" >"$root/.niwa/sessions/$C.json"
+    jq --arg i "$C" '.session_id = $i | .dispatch_id = $i | .session_name = "worker_second"' "$launch" >"$root/.niwa-launch/$C.json"
+    jq -c --arg i "$C" '.session_id = $i' "$root/.niwa-lineage/$D.json" >"$root/.niwa-lineage/$C.json"
+    ids="$W $C"
+  }
+  mine='{ request closed; edit "$fake/runs" ".sessions += [{id: \"r1\"}]"; runlog r1 x "done" "{}"; }'
+  itself="its koto request itself, and nobody else called it finished"
+  for m in over late last; do
+    mode_case "$m" "its manager opened the request and closed it" 0 "finished: its koto request is closed" "$mine"
+    mode_case "$m" "its manager opened the request, and gave a name when closing it" 0 "finished: its koto request is closed" "$mine; closer lead"
+    mode_case "$m" "its manager's session opened the request" 0 "finished: its koto request is closed" \
+      "$mine; "'by requested_by "anchor-$M"; mkdir "$home/.koto/sessions/anchor-$M"; echo "{}" >"$home/.koto/sessions/anchor-$M/koto-anchor-$M.state.jsonl"'
+    mode_case "$m" "one of its own runs opened the request" 2 "$not it opened $itself" "$mine; by requested_by r1"
+    mode_case "$m" "one of its own runs answers for the request" 2 "$not it opened $itself" "$mine; by coordinator_of_record r1"
+    mode_case "$m" "it opened the request itself" 2 "$not it opened $itself" "$mine; "'by requested_by "anchor-$W"'
+    mode_case "$m" "it opened the request itself, under its plain id" 2 "$not it opened $itself" "$mine; "'by requested_by "$W"'
+    mode_case "$m" "another session in its instance opened the request" 2 "$not it opened $itself" "$mine; "'by requested_by anchor-x'
+    mode_case "$m" "a run of its own in another folder opened the request" 2 "$not it opened $itself" \
+      "$mine; "'mkdir -p "$home/.koto/sessions/lead/ctx/koto/links/held-by"; echo "{}" >"$home/.koto/sessions/lead/ctx/koto/links/held-by/anchor-$W"'
+    mode_case "$m" "a run of the instance's other session opened the request, in another folder" 2 "$not it opened $itself" \
+      "$mine; "'second; mkdir -p "$home/.koto/sessions/lead/ctx/koto/links/held-by"; echo "{}" >"$home/.koto/sessions/lead/ctx/koto/links/held-by/anchor-$C"'
+    mode_case "$m" "its manager's run says who holds it" 0 "finished:" \
+      "$mine; "'mkdir -p "$home/.koto/sessions/lead/ctx/koto/links/held-by"; echo "{}" >"$home/.koto/sessions/lead/ctx/koto/links/held-by/anchor-$M"'
+    mode_case "$m" "one of its own runs closed the request" 2 "$not it closed $itself" "$mine; closer r1"
+    mode_case "$m" "it closed the request itself" 2 "$not it closed $itself" "$mine; "'closer "anchor-$W"'
+    mode_case "$m" "the run that opened the request is gone" 2 "$not it can't be told who opened its koto request, and nobody else called it finished" \
+      "$mine; "'rm -r "$home/.koto/sessions/lead"'
+    mode_case "$m" "a name that's no run opened the request" 2 "$not it can't be told who opened its koto request" "$mine; by requested_by 'a person'"
+    mode_case "$m" "a path opened the request" 2 "$not it can't be told who opened its koto request" "$mine; by requested_by ../sessions/lead"
+    for f in requested_by coordinator_of_record; do
+      mode_case "$m" "the request doesn't say $f" 2 "$unsure koto can't read one of this session's requests" "$mine; "'edit "$fake/request" "del(.$f)"'
+    done
+    mode_case "$m" "koto fails at the runs, with a closed request" 2 "$unsure koto can't list the runs" "$mine; "'echo 1 >"$fake/runs.rc"'
+    # The manager's word counts whoever opened the request, and so does the
+    # automatic rule.
+    mode_case "$m" "it opened the request itself, and its manager called it finished" 0 "finished: the session that started it says so" \
+      'cat "$fake/word" >"$work/word"; '"$mine; "'by requested_by r1; cat "$work/word" >"$fake/word"'
+    mode_case "$m" "it opened the request itself, and automatic is on" 0 "finished: its koto runs ended, and its pull request was merged" \
+      'request closed; auto; by requested_by r1'
+  done
+  # A second request that somebody else closed doesn't make up for its own.
+  over "one request of its own and one of its manager's" 2 "$not it opened $itself" \
+    "$mine; "'mkdir "$home/.koto/requests/r2"; cp "$home/.koto/requests/r1/request.jsonl" "$home/.koto/requests/r2/"
+     jq -c ".requested_by = \"r1\"" "$fake/request" >"$fake/request.r2"'
+
+  over "a request that only mentions it" 2 "$not nobody" 'request closed ".legs.work.bound_by = null | .legs.work.promoted_by = null"'
+  over "a request without a closing time" 2 "$unsure" 'request closed; echo "{\"id\":\"$W\"}" >"$home/.koto/requests/r1/request.jsonl"'
+  over "grep warns while it searches the requests" 2 "$unsure koto's requests can't be searched" \
+    'request closed; its grep "case \$1 in -rcF) echo warning >&2 ;; esac; exec \$real \"\$@\""'
+  over "the clock says nothing" 2 "$unsure the time can't be read" 'its date "exit 0"'
+  over "the clock says only half of it" 2 "$unsure the time can't be read" 'its date "echo 17672"'
+  over "koto fails at the request" 2 "$unsure" 'request closed; echo 1 >"$fake/request.rc"'
+  over "koto prints nothing at the request" 2 "$unsure" 'request closed; : >"$fake/request"'
+  over "one closed and one open request" 2 "$not its koto request is still open" \
+    'request closed; mkdir "$home/.koto/requests/r2"; cp "$home/.koto/requests/r1/request.jsonl" "$home/.koto/requests/r2/"
+     jq -c ".request_state = \"open\"" "$fake/request" >"$work/open"; cat "$work/open" >"$fake/request"'
+  late "a closed request, and only a fork's pull request was merged" 2 "$not its koto request is closed, but" \
+    'request closed; edit "$fake/gh" ".data.b0.merged.nodes[0].isCrossRepository = true"'
+  late "a closed request, and it isn't said where the merged one came from" 2 "$unsure" \
+    'request closed; edit "$fake/gh" ".data.b0.merged.nodes[0] = {}"'
+  late "a closed request and no merged pull request" 2 "$not its koto request is closed, but" \
+    'request closed; edit "$fake/gh" ".data.b0.merged.nodes = []"'
+
+  # --- An open koto run keeps a session, whoever called it finished ---
+  # held RUN ID: koto noted that this session holds that run.
+  held() { mkdir -p "$home/.koto/sessions/$1/ctx/koto/links/held-by" && : >"$home/.koto/sessions/$1/ctx/koto/links/held-by/anchor-$2"; }
+  for m in over late; do
+    mode_case "$m" "the manager's word, and an open run" 2 "$not one of its koto runs" 'echo 1 >"$fake/needed.rc"'
+    mode_case "$m" "a closed request, and an open run" 2 "$not one of its koto runs" 'request closed; echo 1 >"$fake/needed.rc"'
+    mode_case "$m" "koto says nothing about whether a run is open" 2 "$unsure" ': >"$fake/needed"'
+    mode_case "$m" "koto's no was cut off" 2 "$unsure" 'printf "not n" >"$fake/needed"'
+    mode_case "$m" "koto says no, and one line more" 2 "$unsure" 'echo "one session was refused" >>"$fake/needed"'
+    mode_case "$m" "koto can't say whether a run is open" 2 "$unsure" 'echo 2 >"$fake/needed.rc"'
+    mode_case "$m" "a koto without that question" 2 "$unsure" 'echo 64 >"$fake/needed.rc"'
+    # Outside the instance too: in its job folder, or in any other place.
+    mode_case "$m" "an open run in its job folder" 2 "$not a koto run in its job folder hasn't ended" \
+      'echo "needed: x" >"$fake/needed.job"; echo 1 >"$fake/needed.job.rc"'
+    mode_case "$m" "a closed request, and an open run in its job folder" 2 "$not a koto run in its job folder hasn't ended" \
+      'request closed; echo 1 >"$fake/needed.job.rc"; : >"$fake/needed.job"'
+    mode_case "$m" "koto can't say whether a run in its job folder is open" 2 "$unsure koto can't say whether a run in its job folder" \
+      'echo 2 >"$fake/needed.job.rc"; echo "not needed" >"$fake/needed.job"'
+    mode_case "$m" "koto says nothing about its job folder" 2 "$unsure koto can't say whether a run in its job folder" ': >"$fake/needed.job"'
+    mode_case "$m" "a run it holds somewhere else" 2 "$unsure it holds the koto run r9 outside its instance, and that isn't looked into" "held r9 $W"
+    mode_case "$m" "a closed request, and a run it holds somewhere else" 2 "$unsure it holds the koto run r9 outside its instance" "request closed; held r9 $W"
+    mode_case "$m" "a run that another session holds" 0 "finished:" "held r9 $M"
+    mode_case "$m" "a run it holds in its instance" 0 "finished:" "auto; held r1 $W"
+    mode_case "$m" "a run it holds, whose name only begins like one in its instance" 2 "$unsure it holds the koto run r11 outside" "auto; held r11 $W"
+    [ "$(id -u)" = 0 ] || mode_case "$m" "it can't be read who holds a run" 2 "$unsure it can't be read which session holds" \
+      "held r9 $M"'; chmod 000 "$home/.koto/sessions/r9/ctx/koto/links/held-by"'
+  done
+
+  # --- What happened after it was called finished, and what's open ---
+  # ended_as STATE TEMPO TIME [FILTER]: what state.json says, and when it was last
+  # changed. The manager's word and the closing of the request are from 12:00.
+  ended_as() { edit "$state" ".state = \"$1\" | .tempo = \"$2\" | .updatedAt = \"2026-01-02T$3Z\" | ${4-.}"; }
+  # answer TIME: the end of one more turn.
+  answer() { line assistant "2026-01-02T$1Z" '{message: {stop_reason: "end_turn"}}' >>"$script"; }
+  # said_by WAY: how it came to count as finished.
+  said_by() {
+    case $1 in
+    word) ;;
+    request) request closed ;;
+    automatic) auto ;;
+    esac
+  }
+  # entries STATE TIME...: the timeline, and nothing else in it.
+  entries() {
+    : >"$timeline"
+    while [ $# -gt 0 ]; do
+      echo "{\"at\":\"2026-01-02T$2Z\",\"state\":\"$1\"}" >>"$timeline"
+      shift 2
+    done
+  }
+  open_end="$not its last turn ended with something open for a person"
+  stood="$not it stood at a question when it was stopped: wake it, answer, let the turn end, then stop it and record finished"
+  odd_line="$unsure its job folder can't be read: timeline.jsonl isn't as expected"
+  odd_state="$unsure its job folder can't be read: state.json isn't as expected"
+  for m in over late last full; do
+    for way in word request automatic; do
+      case $way in
+      word) yes="finished: the session that started it says so" since=$again ;;
+      request) yes="finished: its koto request is closed" since=$again_request ;;
+      automatic) yes="finished: its koto runs ended" ;;
+      esac
+      n="by $way:"
+      # Something is open for a person: nothing said before or after counts.
+      mode_case "$m" "$n called finished in a turn that ended with a question" 2 "$open_end" \
+        "said_by $way"'; answer 13:00:00.000; ended_as blocked blocked 13:00:02.5 ".needs = \"which one?\" | .needsAsk = {q: 1}"'
+      for f in '.state = "blocked"' '.tempo = "blocked"' '.needs = "x"' '.needsAsk = {q: 1}' '.needsAsk = true' '.needs = ["x"]' '.block = "x"' '.block = {reason: "x"}'; do
+        mode_case "$m" "$n done, but $f" 2 "$open_end" "said_by $way"'; edit "$state" "$f"'
+        mode_case "$m" "$n stopped, but $f" 2 "$open_end" "said_by $way"'; ended_as stopped idle 11:00:01 "$f"'
+      done
+      mode_case "$m" "$n nothing open, in every way to say so" 0 "$yes" \
+        "said_by $way"'; edit "$state" ".needs = \"\" | .needsAsk = null | .block = {}"'
+      for f in 'del(.state)' '.state = 1' '.state = ""' 'del(.tempo)' '.tempo = null' 'del(.updatedAt)' '.updatedAt = "yesterday"' '.updatedAt = "2999-01-01T00:00:00Z"'; do
+        mode_case "$m" "$n state.json with $f" 2 "$odd_state" "said_by $way"'; edit "$state" "$f"'
+      done
+      # It stood at a question. A stop clears that from state.json, and writes no
+      # entry of its own into the timeline.
+      for f in stopped "done" working; do
+        mode_case "$m" "$n a question, and then the record says $f" 2 "$stood" \
+          "said_by $way; entries working 10:00:01 blocked 11:00:01; ended_as '$f' idle 11:30:00.5"
+      done
+      mode_case "$m" "$n a question, and no other entry" 2 "$stood" "said_by $way; entries blocked 11:00:01; ended_as stopped idle 11:30:00.5"
+      mode_case "$m" "$n a question before the last prompt, and no entry since" 2 "$stood" "said_by $way; entries 'done' 09:30:00 blocked 09:40:00"
+      # Something woke it, and it was stopped before another turn ended. The last
+      # turn ended at 11:00:00.
+      woken="running 11:10:00 working 11:10:05; ended_as stopped idle 11:30:00.5"
+      mode_case "$m" "$n a question, and then only woken" 2 "$stood" "said_by $way; entries working 10:00:01 blocked 11:00:01 $woken"
+      mode_case "$m" "$n a question answered, then another one, and then only woken" 2 "$stood" \
+        "said_by $way; entries blocked 10:30:00 working 10:31:00 blocked 11:00:01 $woken"
+      for at in 11:00:00.999 11:00:00.000 10:59:59.999 10:59:59.000; do
+        mode_case "$m" "$n a question at $at, and then only woken" 2 "$stood" "said_by $way; entries blocked $at $woken"
+      done
+      mode_case "$m" "$n a question answered in the next turn" 0 "$yes" \
+        "said_by $way; entries blocked 11:00:01 working 11:20:00 'done' 11:30:01; ended_as 'done' idle 11:30:01.5"'
+         line user 2026-01-02T11:20:00.000Z "{message: {content: \"this one\"}}" >>"$script"; answer 11:30:00.000'
+      for at in '' '"at":"yesterday",' '"at":null,'; do
+        mode_case "$m" "$n a question with the time '$at'" 2 "$odd_line" \
+          "said_by $way; echo '{$at\"state\":\"blocked\"}' >\"\$timeline\"; echo '{\"at\":\"2026-01-02T11:00:01Z\",\"state\":\"done\"}' >>\"\$timeline\""
+      done
+      mode_case "$m" "$n half a line in the middle of timeline.jsonl" 2 "$odd_line" \
+        "said_by $way"'; w=$(cat "$timeline"); printf "{\"at\":\"x\",\"sta\n%s\n" "$w" >"$timeline"'
+      mode_case "$m" "$n a question, answered, and done" 0 "$yes" "said_by $way; entries blocked 09:59:00 working 10:00:01 'done' 11:00:01"
+      mode_case "$m" "$n no timeline.jsonl" 2 "$unsure its timeline.jsonl is missing" "said_by $way"'; rm "$timeline"'
+      mode_case "$m" "$n an empty timeline.jsonl" 2 "$odd_line" "said_by $way"'; : >"$timeline"'
+      mode_case "$m" "$n an empty line at the end of timeline.jsonl" 2 "$odd_line" "said_by $way"'; echo >>"$timeline"'
+      mode_case "$m" "$n half a line at the end of timeline.jsonl" 2 "$odd_line" "said_by $way"'; printf "{\"at\":\"x\",\"sta" >>"$timeline"'
+      for l in '[]' '{}' '{"state":1}' '{"state":""}' '{"state":"done"} {"state":"done"}'; do
+        mode_case "$m" "$n the last line of timeline.jsonl is $l" 2 "$odd_line" "said_by $way"'; echo "$l" >>"$timeline"'
+      done
+      [ "$(id -u)" = 0 ] || mode_case "$m" "$n timeline.jsonl may not be read" 2 "$odd_line" "said_by $way"'; chmod 000 "$timeline"'
+      # The end of the last turn can't be told.
+      mode_case "$m" "$n no transcript" 2 "$unsure" "said_by $way"'; rm "$script"'
+      mode_case "$m" "$n a transcript without a turn" 2 "$unsure" "said_by $way"'; line system 2026-01-02T11:00:00.000Z "{}" >"$script"'
+      mode_case "$m" "$n a transcript that was cut off" 2 "$unsure" "said_by $way"'; printf "{\"type\":\"assis" >>"$script"'
+      mode_case "$m" "$n a last turn without an end" 2 "$not" \
+        "said_by $way"'; line assistant 2026-01-02T11:30:00.000Z "{message: {stop_reason: \"tool_use\"}}" >>"$script"'
+      mode_case "$m" "$n a last turn whose end has no time" 2 "$unsure" \
+        "said_by $way"'; line assistant "" "{timestamp: null, message: {stop_reason: \"end_turn\"}}" >>"$script"'
+      [ "$way" != automatic ] || continue
+      # Each of the three times alone, later than the word or the closing.
+      mode_case "$m" "$n the turn it was said in ended later, and the record is older" 2 "$since" "said_by $way"'; answer 13:00:00.000'
+      mode_case "$m" "$n the record changed later" 2 "$since" "said_by $way"'; ended_as "done" idle 13:00:02.5'
+      mode_case "$m" "$n stopped later" 2 "$since" "said_by $way"'; ended_as stopped idle 13:00:02.5'
+      mode_case "$m" "$n a message later, and no answer" 2 "$since" "said_by $way"'; queue 2026-01-02T13:00:00.000Z enqueue; queue 2026-01-02T13:00:01.000Z dequeue'
+      # Equal times keep, and so does a second that rounding may have made.
+      for at in 12:00:00.000 12:00:00.999 11:59:59.999 11:59:59.000; do
+        mode_case "$m" "$n its last turn ended at $at" 2 "$since" "said_by $way; answer $at"
+        mode_case "$m" "$n its record changed at $at" 2 "$since" "said_by $way; ended_as 'done' idle $at"
+      done
+      mode_case "$m" "$n its last turn ended just before that" 0 "$yes" "said_by $way"'; answer 11:59:58.000; ended_as "done" idle 11:59:58.999'
+      mode_case "$m" "$n stopped, and that later" 0 "$yes" "said_by $way"'; ended_as stopped idle 11:30:00.5'
+      mode_case "$m" "$n a question answered in the same turn, and that later" 0 "$yes" "said_by $way; entries blocked 10:30:00 'done' 11:00:01"
+      mode_case "$m" "$n a question two seconds before the turn's end, and then only woken" 0 "$yes" "said_by $way; entries blocked 10:59:58.999 $woken"
+      mode_case "$m" "$n a question answered, and the turn's end isn't in the timeline" 0 "$yes" "said_by $way; entries blocked 10:30:00 working 10:31:00"
+      mode_case "$m" "$n Claude Code's own lines later" 0 "$yes" \
+        "said_by $way"'; line system 2026-01-02T19:00:00.000Z "{subtype: \"informational\"}" >>"$script"; echo "{\"type\":\"cost-state\"}" >>"$script"'
+    done
+    mode_case "$m" "a word from the future" 2 "$unsure a recorded time can't be read" 'edit "$fake/word" ".decisions[0].decision.time = \"2999-01-01T00:00:00Z\""'
+  done
+  over "a word from before the last turn, and one from after it" 0 "finished: the session that started it says so" \
+    'answer 13:00:00.000; edit "$fake/word" ".decisions += [.decisions[0] | .id = \"d2\" | .decision.id = \"d2\" | .decision.time = \"2026-01-02T14:00:00Z\"]"'
+  over "a request closed before the last turn, and a word from after it" 0 "finished: the session that started it says so" \
+    'w=$(cat "$fake/word"); request closed; echo "$w" >"$fake/word"; answer 12:10:00.000; edit "$fake/word" ".decisions[0].decision.time = \"2026-01-02T12:30:00Z\""'
+
+  # --- What the line automatic asks of the last turn ---
+  # In a session as start makes it, the prompt is from 10:00, the turn's end from
+  # 11:00, and the record from a second later.
+  unshown="$not nobody called it finished, and Claude Code's record doesn't show that its last turn ended with nothing open"
+  for m in over late last full; do
+    n="automatic, its last turn:"
+    mode_case "$m" "$n done in both files" 0 "finished: its koto runs ended" 'auto; entries working 10:00:01 "done" 11:00:01'
+    for s in stopped working resting; do
+      mode_case "$m" "$n the record says $s" 2 "$unshown" "auto; ended_as $s idle 11:00:01"
+      mode_case "$m" "$n the timeline ends with $s" 2 "$unshown" "auto; entries 'done' 10:30:00 $s 11:00:01"
+    done
+    mode_case "$m" "$n the record is older than the turn" 2 "$unshown" 'auto; answer 11:30:00.000'
+    mode_case "$m" "$n the record is from the same second" 2 "$unshown" 'auto; ended_as "done" idle 11:00:00.999'
+    mode_case "$m" "$n a question since the last prompt" 2 "$unshown" 'auto; entries blocked 10:30:00 "done" 11:00:01'
+    mode_case "$m" "$n a question in the second of the last prompt" 2 "$unshown" 'auto; entries blocked 10:00:00.5 "done" 11:00:01'
+    mode_case "$m" "$n a question before the last prompt" 0 "finished: its koto runs ended" 'auto; entries blocked 09:59:59.9 "done" 11:00:01'
+    mode_case "$m" "$n its last prompt isn't in the end of the transcript" 2 "$unshown" \
+      'auto; tail -n 2 "$script" >"$work/new"; cat "$work/new" >"$script"'
+    mode_case "$m" "$n an answered request nobody closed, and stopped" 2 "$unshown" \
+      'request open; w=$(cat "$fake/request"); auto; echo "$w" >"$fake/request"; ended_as stopped idle 11:00:01'
+    mode_case "$m" "$n no timeline.jsonl" 2 "$unsure its timeline.jsonl is missing" 'auto; rm "$timeline"'
+    mode_case "$m" "$n an empty timeline.jsonl" 2 "$odd_line" 'auto; : >"$timeline"'
+    mode_case "$m" "$n timeline.jsonl ends in half a line" 2 "$odd_line" 'auto; printf "{\"at\":\"x\",\"sta" >>"$timeline"'
+    for l in '[]' '{}' '{"state":1}'; do
+      mode_case "$m" "$n a line $l in timeline.jsonl" 2 "$odd_line" 'auto; echo "$l" >"$timeline"; echo "{\"state\":\"done\"}" >>"$timeline"'
+    done
+    mode_case "$m" "$n a question without a time" 2 "$odd_line" 'auto; echo "{\"state\":\"blocked\"}" >"$timeline"; echo "{\"state\":\"done\"}" >>"$timeline"'
+    [ "$(id -u)" = 0 ] || mode_case "$m" "$n timeline.jsonl may not be read" 2 "$unsure" 'auto; chmod 000 "$timeline"'
+  done
+  # What counts as a prompt: each of these came after a question, and was answered.
+  asked='auto; entries blocked 12:10:00 "done" 12:40:01; ended_as "done" idle 12:40:02'
+  for f in '{message: {content: \"more\"}}' '{message: {content: [{type: \"image\"}]}}' '{isMeta: true, turnOrigin: \"peer\", message: {content: \"more\"}}' \
+    '{isMeta: true, promptSource: \"system\", message: {content: \"more\"}}' '{isMeta: true, origin: {kind: \"peer\"}, message: {content: \"more\"}}'; do
+    over "automatic, a question answered by a prompt like $f" 0 "finished: its koto runs ended" \
+      "$asked; line user 2026-01-02T12:30:00.000Z \"$f\" >>\"\$script\"; answer 12:40:00.000"
+  done
+  over "automatic, a question answered by a queued prompt" 0 "finished: its koto runs ended" \
+    "$asked"'; line attachment 2026-01-02T12:30:00.000Z "{attachment: {type: \"queued_command\"}}" >>"$script"; answer 12:40:00.000'
+  over "automatic, a question, and only a skill's text since" 2 "$unshown" \
+    "$asked"'; line user 2026-01-02T12:30:00.000Z "{isMeta: true, message: {content: \"how to\"}}" >>"$script"; answer 12:40:00.000'
+  name="pass: something came up after the late check"
+  start
+  sibling b "$C"
+  then='jq ".state = \"blocked\"" "$HOME/.claude/jobs/'${C%%-*}'/state.json" >../new && cat ../new >"$HOME/.claude/jobs/'${C%%-*}'/state.json" && touch -t 202601021100 "$HOME/.claude/jobs/'${C%%-*}'/state.json"'
+  pass unit b
+  then=
+  answered unit 0 "finished: checked again"
+  answered b 2 "$open_end"
+  name="pass: it stood at a question after the late check"
+  start
+  sibling b "$C"
+  then='echo "{\"at\":\"2026-01-02T11:00:01Z\",\"state\":\"blocked\"}" >>"$HOME/.claude/jobs/'${C%%-*}'/timeline.jsonl"'
+  pass unit b
+  then=
+  answered unit 0 "finished: checked again"
+  answered b 2 "$stood"
+
+  # --- Which niwa asks ---
+  # The script names the oldest one that may, and nothing else does.
+  oldest=$(sed -n 's/^oldest_niwa=\([0-9.]*\).*/\1/p' "$scripts/over.sh")
+  name="the oldest niwa is named once"
+  cases=$((cases + 1))
+  case $oldest in *.*.*) ;; *) fail "over.sh doesn't name it: $oldest" ;; esac
+  [ "$(cat "$scripts"/*.sh | grep -cF -e "$oldest" -e oldest_niwa=)" = 1 ] || fail "$oldest stands in more than one line of the scripts"
+  old_niwa="kept: nothing is removed unless niwa $oldest or later asks"
+  silent="$old_niwa, and this one doesn't say its version, so it's older"
+  one=${oldest%%.*}
+  two=${oldest#*.}
+  two=${two%.*}
+  three=${oldest##*.}
+  for m in over late last; do
+    for v in "$oldest" "$one.$two.$((three + 1))" "$one.$((two + 1)).0" "$one.$((two + 29)).0" "$one.1000.0" "$((one + 1)).0.0"; do
+      mode_case "$m" "niwa $v asks" 0 "finished:" 'niwa=$v'
+    done
+    for v in "$one.$((two - 1)).0" "$one.$((two - 1)).99" "$one.9.9" "v$oldest" "$oldest-rc.1" "$oldest+x" "$oldest.0" "$one.$two" "$one" dev dev-0123456789ab \
+      dev-0123456789ab-dirty unknown "$oldest " " $oldest" "$one..$two" 999999.0.0; do
+      mode_case "$m" "niwa '$v' asks" 2 "$old_niwa, and this one says it's $v" 'niwa=$v'
+    done
+    mode_case "$m" "a niwa that doesn't say its version asks" 2 "$silent" 'niwa_name=UNUSED'
+    mode_case "$m" "a niwa with an empty version asks" 2 "$silent" 'niwa='
+    mode_case "$m" "a niwa whose version is two lines asks" 2 "$old_niwa, and this one's version can't be read" 'niwa="$oldest
+$oldest"'
+    mode_case "$m" "a niwa with a very long version asks" 2 "$old_niwa, and this one's version can't be read" 'niwa=$oldest$(printf "%0300d" 0)'
+    mode_case "$m" "switched off, and an old niwa asks" 2 "$now_ok" 'niwa=0.1.0; echo off >"$switch"'
+  done
+  # niwa doesn't start the listing, and a removal by hand has nothing to do with it.
+  for m in full automatic; do mode_case "$m" "nobody says a version" 0 "finished:" 'niwa_name=UNUSED'; done
+  mode_case store "an old niwa asks" 0 "the store is fine" 'niwa=0.1.0'
+  mode_case store "a niwa that doesn't say its version asks" 0 "the store is fine" 'niwa_name=UNUSED'
+  for v in 0.1.0 dev ""; do
+    name="before-remove: niwa '$v', in a pass"
+    start
+    niwa=$v
+    [ -n "$v" ] || niwa_name=UNUSED
+    run before-remove.sh
+    expect 2 "$old_niwa"
+    [ ! -e "$store" ] || fail "copied notes"
+    for s in cleanup destroy retire reset; do
+      name="before-remove: niwa '$v', by hand, for $s"
+      step=$s run before-remove.sh
+      expect 0 ""
+    done
+    name="before-remove: niwa '$v', and the owner ended the session"
+    ended=1 run before-remove.sh
+    expect 0 ""
+    name="before-remove: niwa '$v', and a manager retired the session"
+    edit "$inst/.niwa/retired.json" '.marked_by.writer = "retire"'
+    run before-remove.sh
+    expect 0 ""
+  done
+
+  # --- Its files must have been unchanged for ten minutes ---
+  soon="$not its files changed in the last 10 minutes; it stays so that a scheduled copy of them can finish"
+  for m in over late; do
+    for f in state timeline sess; do
+      mode_case "$m" "its $f changed just under ten minutes ago" 2 "$soon" 'ago 590 "${!f}"'
+      mode_case "$m" "its $f changed just over ten minutes ago" 0 "finished:" 'ago 601 "${!f}"'
+      mode_case "$m" "its $f changed in the future" 2 "$soon" 'ago -300 "${!f}"'
+    done
+    for f in state timeline; do
+      mode_case "$m" "its $f is a link" 2 "$unsure its $(basename "${!f}") is missing" \
+        'cp "${!f}" "$home/other"; rm "${!f}"; ln -s "$home/other" "${!f}"'
+    done
+    mode_case "$m" "no state.json" 2 "$unsure its state.json is missing, so this never removes it; clean it up by hand" 'rm "$state"'
+    mode_case "$m" "no timeline.jsonl" 2 "$unsure its timeline.jsonl is missing, so this never removes it; clean it up by hand" 'rm "$timeline"'
+    mode_case "$m" "no job folder" 2 "$unsure its state.json is missing, so this never removes it; clean it up by hand" 'rm -r "$home/.claude/jobs"'
+    mode_case "$m" "only its own job folder is gone" 2 "$unsure its state.json is missing, so this never removes it; clean it up by hand" 'rm -r "$home/.claude/jobs/11111111"'
+    for f in .claude/jobs .claude/jobs/11111111; do
+      mode_case "$m" "$f can't be opened" 2 "$unsure its job folder can't be read" 'chmod 000 "$home/$f"'
+    done
+    mode_case "$m" "no stat" 2 "$unsure when its files last changed" 'without stat'
+    mode_case "$m" "stat fails" 2 "$unsure when its files last changed" 'its_stat "exit 1"'
+    mode_case "$m" "stat prints nothing" 2 "$unsure when its files last changed" 'its_stat :'
+    mode_case "$m" "stat prints something else" 2 "$unsure when its files last changed" 'its_stat "echo yesterday"'
+    mode_case "$m" "stat prints a time before 1970" 2 "$unsure when its files last changed" 'its_stat "echo -5"'
+    mode_case "$m" "Linux's stat, old files" 0 "finished:" 'its_stat "[ \"\$1 \$2\" = \"-c %Y\" ] && echo 1767351600"'
+    mode_case "$m" "macOS's stat, old files" 0 "finished:" 'its_stat "[ \"\$1 \$2\" = \"-f %m\" ] && echo 1767351600"'
+    mode_case "$m" "macOS's stat, new files" 2 "$soon" 'its_stat "[ \"\$1 \$2\" = \"-f %m\" ] && /bin/date +%s"'
+  done
+
+  over "its job goes on under another id" 2 "$unsure its job folder is another session's, or it went on under another id" \
+    'edit "$state" ".resumeSessionId = \"$C\""'
+  over "its job folder is another session's" 2 "$unsure its job folder is another session's" 'edit "$state" ".sessionId = \"$C\""'
+  over "its job folder can't be read" 2 "$unsure its job folder can't be read" 'echo "{" >"$state"'
+  over "its job was never resumed" 0 "finished:" 'edit "$state" "del(.resumeSessionId)"'
+
+  # --- Something is mounted below what a removal deletes ---
+  # mounted LINE...: a Linux machine whose list of mounts is a usual one and
+  # these lines. The scripts read the list with jq, so that's what stands in.
+  mounted() {
+    its uname 'echo Linux'
+    {
+      printf '%s\n' '28 1 252:1 / / rw,relatime shared:1 - ext4 /dev/vda1 rw' '29 28 0:26 / /proc rw,nosuid shared:13 - proc proc rw'
+      for at in "$@"; do printf '%s\n' "90 28 252:1 /elsewhere $at rw,relatime shared:1 - ext4 /dev/vda1 rw"; done
+    } >"$work/mounts"
+    reads_mounts
+  }
+  reads_mounts() {
+    printf '%s\n' '#!/bin/sh' "case \"\$*\" in */proc/self/mountinfo) exec '$tools/jq' \"\$1\" \"\$2\" \"\$3\" \"\$4\" \"\$5\" \"\$6\" \"\$7\" \"\$8\" '$work/mounts' ;; esac" \
+      "exec '$tools/jq' \"\$@\"" | standin "$work/min/jq"
+  }
+  job=$home/.claude/jobs/11111111
+  below="kept: unmount what is mounted in its"
+  nolist="$unsure the list of what's mounted on this machine can't be read"
+  for m in over late last; do
+    mode_case "$m" "nothing is mounted below it" 0 "finished:" 'mounted'
+    mode_case "$m" "a mount below the job folder" 2 "$below job folder at tmp/data" 'mounted "$job/tmp/data"'
+    mode_case "$m" "a mount below the instance" 2 "$below instance at public/alpha/x" 'mounted "$inst/public/alpha/x"'
+    mode_case "$m" "the job folder itself is a mount" 2 "kept: unmount its job folder, which is a mounted folder" 'mounted "$job"'
+    mode_case "$m" "the instance itself is a mount" 2 "kept: unmount its instance, which is a mounted folder" 'mounted "$inst"'
+    mode_case "$m" "mounts at neighbours with similar names" 0 "finished:" 'mounted "${job}2" "$job-x/tmp" "${inst}2/a" "$root/other/unit/a" "${job%1}"'
+    mode_case "$m" "a mount with a space in its path" 2 "$below job folder at tmp/my data" 'mounted "$job/tmp/my\\040data"'
+    mode_case "$m" "a mount with a tab and a backslash in its path" 2 "$below instance at a?b\\c" 'mounted "$inst/a\\011b\\134c"'
+    mode_case "$m" "a mount in the middle of the list" 2 "$below job folder at x" 'mounted /a "$job/x" /b'
+    mode_case "$m" "the list of mounts isn't there" 2 "$nolist" 'mounted; rm "$work/mounts"'
+    mode_case "$m" "the list of mounts is empty" 2 "$nolist" 'mounted; : >"$work/mounts"'
+    mode_case "$m" "the list of mounts was cut off" 2 "$nolist" 'mounted; printf "91 28 252:1 / /ho" >>"$work/mounts"'
+    mode_case "$m" "a line of the list of mounts is odd" 2 "$nolist" 'mounted; echo "91 28 252:1" >>"$work/mounts"'
+    mode_case "$m" "macOS has no such list" 0 "finished:" 'mounted "$job/x"; its uname "echo Darwin"; rm "$work/mounts"; reads_mounts'
+    mode_case "$m" "another system without such a list" 2 "$nolist" 'mounted; its uname "echo Other"; rm "$work/mounts"; reads_mounts'
+    for how in 'exit 1' : 'printf Darw'; do
+      mode_case "$m" "it can't be told which system it is: $how" 2 "$unsure it can't be told which system this is" "its uname '$how'"
+    done
+  done
+  late "the job folder is reached through a link" 2 "$below job folder at x" \
+    'mv "$home/.claude/jobs" "$home/elsewhere"; ln -s "$home/elsewhere" "$home/.claude/jobs"; mounted "$home/elsewhere/11111111/x"'
+  late "the instance is reached through a link, and something is mounted in it" 2 "$below instance at a/x" \
+    'mv "$inst" "$root/real"; ln -s real "$inst"; mounted "$root/real/a/x"'
+  late "a mount in the instance with an empty name" 2 "$below instance at $inst/" 'mounted "$inst/"'
+
+  # --- A koto run that was brought here from another machine ---
+  # brought ROUTE: its run r1 was, and ROUTE says that its work is finished.
+  imported='{"type":"session_imported","payload":{"from_workspace":"/elsewhere"}}'
+  one_run() {
+    cat "$fake/word" >"$work/word"
+    auto
+    case $1 in
+    word) cat "$work/word" >"$fake/word" ;;
+    request) request closed ;;
+    esac
+  }
+  # copy NAME RUN [FOLDER...]: a koto run by that name, which says that it's a
+  # copy of RUN, imported from each of these folders in turn.
+  copy() {
+    from=$home/.koto/sessions/$1/ctx/koto/imported-from
+    copylog=$home/.koto/sessions/$1/koto-$1.state.jsonl
+    mkdir -p "${from%/*}"
+    printf '{"from_session":"%s","from_session_id":"0000"}' "$2" >"$from"
+    shift 2
+    [ $# -gt 0 ] || set -- /elsewhere
+    echo '{"workflow":"a copy"}' >"$copylog"
+    for at in "$@"; do jq -nc --arg w "$at" '{type: "session_imported", payload: {from_workspace: $w, from_session: "q"}}' >>"$copylog"; done
+    echo "$later" >>"$copylog"
+  }
+  later='{"type":"variable_captured","payload":{"key":"BRANCH","value":"later"}}'
+  copied="kept: a koto run is a copy of one of its runs, so it's kept"
+  brought="kept: one of its koto runs was brought here from another machine, so it's kept"
+  for m in over late last; do
+    for route in word request auto; do
+      mode_case "$m" "a run that wasn't imported: $route" 0 "finished:" "one_run $route"
+      mode_case "$m" "an imported run, never ticked since: $route" 2 "$brought" "one_run $route; "'echo "$imported" >>"$log"'
+      mode_case "$m" "an imported run, ticked since: $route" 2 "$brought" \
+        "one_run $route; "'{ echo "$imported"; cat "$log"; } >"$work/log"; cat "$work/log" >"$log"'
+      mode_case "$m" "an imported run, written with a space: $route" 2 "$brought" "one_run $route; "'echo "{\"type\": \"session_imported\"}" >>"$log"'
+      mode_case "$m" "an imported run that was started over: $route" 2 "$brought" \
+        "one_run $route; "'{ echo "{\"workflow\":\"r1\",\"absorbed\":[{\"from\":\"\",\"kind\":\"imported\",\"name\":\"q1\"},{\"kind\":\"replaced\",\"name\":\"r1\"}]}"; cat "$log"; } >"$work/log"; cat "$work/log" >"$log"'
+      mode_case "$m" "a run that was started over, and never imported: $route" 0 "finished:" \
+        "one_run $route; "'{ echo "{\"workflow\":\"r1\",\"absorbed\":[{\"kind\":\"replaced\",\"name\":\"imported\"}]}"; cat "$log"; } >"$work/log"; cat "$work/log" >"$log"'
+      mode_case "$m" "a run that only mentions an import: $route" 0 "finished:" \
+        "one_run $route; "'jq -nc "{type: \"note\", payload: {text: \"\\\"type\\\":\\\"session_imported\\\"\"}}" >>"$log"'
+      mode_case "$m" "an imported run under another one: $route" 2 "$brought" \
+        "one_run $route; "'edit "$fake/runs" ".sessions += [.sessions[1] | .id = \"r2\" | .parent_workflow = \"r1\"]"; runlog r2 x "done" "{}"; echo "$imported" >>"$log"'
+      mode_case "$m" "an imported anchor: $route" 2 "$brought" \
+        "one_run $route; "'echo "$imported" >>"$home/.koto/sessions/anchor-x/koto-anchor-x.state.jsonl"'
+
+      # --- A koto run that another one is a copy of ---
+      mode_case "$m" "a run that another one is a copy of: $route" 2 "$copied" "one_run $route; copy other r1"
+      mode_case "$m" "a run that a copy with other spaces names: $route" 2 "$copied" \
+        "one_run $route; copy other r1; "'jq . "$from" >"$work/from"; cat "$work/from" >"$from"'
+      mode_case "$m" "an earlier run that another one is a copy of: $route" 2 "$copied" \
+        "one_run $route; "'edit "$fake/runs" ".sessions = [.sessions[0], .sessions[1] + {id: \"r2\", finished_at: \"2026-01-02T10:10:00Z\"}, .sessions[1]]"; echo "$later" >>"$log"; runlog r2 x "done" "{}"; echo "$later" >>"$log"; copy other r2'
+      mode_case "$m" "an anchor that another one is a copy of: $route" 2 "$copied" "one_run $route; copy other anchor-x"
+      mode_case "$m" "one of three copies names its run: $route" 2 "$copied" "one_run $route; copy a q1; copy b r1; copy c q2"
+      mode_case "$m" "copies of other runs only: $route" 0 "finished:" "one_run $route; copy a q1; copy b q2"
+      mode_case "$m" "copies of runs whose names begin or end the same: $route" 0 "finished:" \
+        "one_run $route; copy a r1_r2; copy b r; copy c xr1; copy d r1.old"
+      mode_case "$m" "a copy's file that can't be read: $route" 2 "$unsure can't read " "one_run $route; copy a q1; copy b q2; "'rm "$from"; mkdir "$from"'
+      case $last in *"/b/ctx/koto/imported-from") ;; *) fail "doesn't name the file: $last" ;; esac
+    done
+    for bad in '' '{"from_session":"q' '{}' '[]' '"r1"' 'null' '{"from_session":null}' '{"from_session":""}' '{"from_session":["r1"]}' '{"from_session":"q1"}{"from_session":"q2"}'; do
+      mode_case "$m" "a copy's file that isn't whole: '$bad'" 2 "$unsure can't read " 'one_run word; copy a q1; copy b q2; printf %s "$bad" >"$from"; copy c q3'
+      case $last in *"/b/ctx/koto/imported-from") ;; *) fail "doesn't name the file: $last" ;; esac
+    done
+    # A copy that kept the name took the run's place, so koto's list has it no
+    # more here. The folder it came from is in the copy's log.
+    mode_case "$m" "a copy with the same name, from its instance" 2 "$copied" 'one_run word; copy q1 q1 "$inst"'
+    mode_case "$m" "a copy with the same name, from a folder in its instance" 2 "$copied" 'one_run word; copy q1 q1 "$inst/public/alpha"'
+    mode_case "$m" "a copy with the same name, from a folder in it that's gone" 2 "$copied" 'one_run word; copy q1 q1 "$inst/gone/sub"'
+    mode_case "$m" "copies from folders whose names begin or end the same" 0 "finished:" \
+      'one_run word; copy q1 q1 "$inst-1"; copy q2 q2 "${inst}2/public"; copy q3 q3 "$root"; copy q4 q4 "/other$inst"; mkdir "$inst-1"'
+    mode_case "$m" "the second of three imports was from its instance" 2 "$copied" 'one_run word; copy a q1 /a "$inst" /b'
+    mode_case "$m" "the last of three copies came from its instance" 2 "$copied" 'one_run word; copy a q1; copy b q2; copy c q3 "$inst"'
+    mode_case "$m" "a copy from a link to its instance" 2 "$copied" 'one_run word; ln -s "$root" "$work/case/link"; copy a q1 "$work/case/link/unit/public"'
+    mode_case "$m" "a copy from a link to another folder" 0 "finished:" 'one_run word; ln -s "$home" "$work/case/link"; copy a q1 "$work/case/link"'
+    mode_case "$m" "a copy from a folder that's gone" 0 "finished:" 'one_run word; copy a q1 /nowhere/unit'
+    mode_case "$m" "its instance is reached through a link, and the copy names the real one" 2 "$copied" \
+      'one_run word; copy a q1 "$inst/gone"; mv "$root" "$work/case/real"; ln -s "$work/case/real" "$root"
+       copy a q1 "$work/case/real/unit/gone"'
+    mode_case "$m" "a copy's log is gone" 2 "$unsure can't read " 'one_run word; copy a q1; copy b q2; rm "$copylog"; copy c q3'
+    case $last in *"/b/koto-b.state.jsonl") ;; *) fail "doesn't name the file: $last" ;; esac
+    mode_case "$m" "a copy's log is a link" 2 "$unsure can't read " 'one_run word; copy b q2; mv "$copylog" "$work/log"; ln -s "$work/log" "$copylog"'
+    for bad in '' '{"type":"note"}' '{"type":"session_imported","payl' '{"type":"session_imported"}' '{"type":"session_imported","payload":{"from_workspace":""}}' \
+      '{"type":"session_imported","payload":{"from_workspace":null}}' '{"type":"session_imported","payload":{"from_workspace":"elsewhere"}}' \
+      '{"type":"session_imported","payload":{"from_workspace":"/a\nb"}}' '{"note":{"type":"session_imported"}}'; do
+      mode_case "$m" "a copy's log that doesn't say from where: '$bad'" 2 "$unsure can't read " 'one_run word; copy a q1; copy b q2; printf "%s\n" "$bad" >"$copylog"; copy c q3'
+      case $last in *"/b/koto-b.state.jsonl") ;; *) fail "doesn't name the file: $last" ;; esac
+    done
+    mode_case "$m" "one of a copy's two imports doesn't say from where" 2 "$unsure can't read " \
+      'one_run word; copy b q2; echo "{\"type\":\"session_imported\"}" >>"$copylog"'
+    mode_case "$m" "the temporary folder can't be written to" 2 "$unsure the temporary folder can't be written to" \
+      'one_run word; its mktemp "d=\$(\$real \"\$@\") && $tools/mkdir \"\$d/imported-from.end\" && echo \"\$d\""'
+    mode_case "$m" "a copy's folder is a link" 2 "$copied" \
+      'one_run word; copy other r1; mv "$home/.koto/sessions/other" "$work/case/other"; ln -s "$work/case/other" "$home/.koto/sessions/other"'
+    mode_case "$m" "a copy's file is a link to nothing" 2 "$unsure can't read " 'one_run word; copy other r1; rm "$from"; ln -s "$work/case/gone" "$from"'
+    if [ "$(id -u)" != 0 ]; then
+      mode_case "$m" "a copy's file that this account may not read" 2 "$unsure can't read " 'one_run word; copy a q1; chmod 0 "$from"'
+      mode_case "$m" "a run's folder that this account may not read" 2 "$unsure koto's runs can't all be searched: " \
+        'one_run word; copy a q1; chmod 0 "$home/.koto/sessions/a"'
+      case $last in *"/sessions/a"*) ;; *) fail "doesn't name the folder: $last" ;; esac
+      chmod 700 "$home/.koto/sessions/a"
+    fi
+    mode_case "$m" "no run at all" 2 "$unsure koto's runs can't all be searched: " 'rm -r "$home/.koto/sessions"; echo "{\"sessions\": []}" >"$fake/runs"'
+    koto_home=$work/case/kept-elsewhere
+    mode_case "$m" "koto's store is somewhere else, and a copy is in it" 2 "$copied" 'one_run word; copy other r1; mv "$home/.koto" "$koto_home"'
+    mode_case "$m" "koto's store is somewhere else, and a copy isn't in it" 0 "finished:" \
+      'one_run word; mv "$home/.koto" "$koto_home"; copy other r1'
+    koto_home=
+    norun="$unsure the log of this session's koto run r1 can't be read"
+    mode_case "$m" "a run without a log, with the manager's word" 2 "$norun" 'one_run word; rm "$log"'
+    mode_case "$m" "a run whose log is a link, with the manager's word" 2 "$norun" 'one_run word; mv "$log" "$work/log"; ln -s "$work/log" "$log"'
+    mode_case "$m" "koto fails at the runs, with the manager's word" 2 "$unsure koto can't list the runs" 'echo 1 >"$fake/runs.rc"'
+    mode_case "$m" "koto prints nothing at the runs, with the manager's word" 2 "$unsure koto's list" ': >"$fake/runs"'
+    mode_case "$m" "koto prints half its runs, with the manager's word" 2 "$unsure koto's list" 'one_run word; head -c 90 "$fake/runs" >"$work/half"; cat "$work/half" >"$fake/runs"'
+    mode_case "$m" "koto lists a run by an odd name, with the manager's word" 2 "$unsure koto's list" 'one_run word; edit "$fake/runs" ".sessions[1].id = \"../r1\""'
+  done
+
+  # --- automatic.sh: nobody's word, but its koto runs ended and its work was merged ---
+  # another FILTER: a second run, r2, changed by FILTER, in the same folder.
+  another() { edit "$fake/runs" ".sessions += [.sessions[1] | .id = \"r2\" | $1]"; }
+  soon() { hours 0; }
+  # waits_for WHAT: its last run's result names its pull request, 5, and waits.
+  waits_for() { runlog r1 ci_monitor "done" "{\"pr\": \"https://github.com/example/alpha/pull/5\", \"waiting\": \"$1\"}"; }
+  owed="$not the result of its koto run r1 names something that's still to be done"
+  did="finished: its koto runs ended, and its pull request was merged"
+  for m in over late; do
+    mode_case "$m" "automatic: a run that ended as done" 0 "$did" auto
+    mode_case "$m" "automatic: a run that ended as done_blocked" 0 "$did" blocked
+    mode_case "$m" "automatic: its files changed just now" 2 "$soon" 'auto; ago 5 "$state"'
+    mode_case "$m" "automatic: without its line in the switch file" 2 "$not nobody has recorded" 'auto; echo on >"$switch"'
+    mode_case "$m" "automatic: the keep list wins" 2 "kept:" 'auto; echo "keep worker_one" >>"$switch"'
+    mode_case "$m" "automatic: the keep list wins over the manager's word" 2 "kept:" 'echo "keep worker_one" >>"$switch"'
+    mode_case "$m" "automatic: a failed request that the search leaves out" 2 "$unsure koto's requests can't be searched" \
+      'auto; request closed ".legs.work.result.status = \"failure\""; without grep; its_grep'
+    mode_case "$m" "automatic: an open run" 2 "$not its koto run r1 hasn't ended" 'auto; edit "$fake/runs" ".sessions[1].status = \"running\""'
+    mode_case "$m" "automatic: a second run that's open" 2 "$not its koto run r2" 'auto; another ".status = \"running\""'
+    mode_case "$m" "automatic: an open run under another one" 2 "$not its koto run r2" \
+      'auto; another ".status = \"running\" | .parent_workflow = \"r1\""'
+    for e in done done_already_complete; do
+      mode_case "$m" "automatic: a run under another one ended as $e" 0 "$did" \
+        "auto; another '.parent_workflow = \"r1\" | .state = \"$e\"'; runlog r2 x done '{}'"
+    done
+    for e in done_blocked cancelled done_waiting ""; do
+      mode_case "$m" "automatic: a run under another one ended as '$e'" 2 "$not its koto run r2, a part of another run, ended as $e" \
+        "auto; another '.parent_workflow = \"r1\" | .state = \"$e\"'; runlog r2 x done '{}'"
+    done
+    mode_case "$m" "automatic: an unreadable run" 2 "$not its koto run r1" 'auto; edit "$fake/runs" ".sessions[1].status = \"unreadable\""'
+    mode_case "$m" "automatic: a cancelled run" 2 "$not its koto run r1" 'auto; edit "$fake/runs" ".sessions[1].status = \"cancelled\""'
+    # Its branch was merged afterwards, which counts for done_blocked alone.
+    for e in cancelled done_cancelled abandoned done_waiting done_refused; do
+      mode_case "$m" "automatic: a run that ended as $e, then a merge" 2 "$not its koto run r1 ended as $e" \
+        "blocked; edit \"\$fake/runs\" '.sessions[1].state = \"$e\"'"
+    done
+    mode_case "$m" "automatic: a run that ended in another way" 2 "$not its koto run r1 ended as done_error" \
+      'auto; edit "$fake/runs" ".sessions[1].state = \"done_error\""'
+    mode_case "$m" "automatic: no run" 2 "$not nobody has recorded its work as finished, and" 'auto; edit "$fake/runs" "del(.sessions[1])"'
+    mode_case "$m" "automatic: a run without a pull request" 2 "$not its last koto run opened no" \
+      'auto; runlog r1 ci_monitor "done" "{\"pr\": \"\"}"'
+    # An earlier run in the same folder. first STATE RESULT [BRANCH]: r2 ended so.
+    # on_branch RUN BRANCH: what koto notes of a run's branch.
+    on_branch() {
+      jq -nc --arg b "$2" '{type: "variable_captured", payload: {key: "BRANCH", value: $b}}, {type: "variable_captured", payload: {key: "OTHER", value: "x"}}' \
+        >>"$home/.koto/sessions/$1/koto-$1.state.jsonl"
+    }
+    first() {
+      another ".state = \"$1\" | .finished_at = \"2026-01-02T10:10:00Z\""
+      runlog r2 ci_monitor "$1" "$2"
+      [ -z "${3-}" ] || on_branch r2 "$3"
+    }
+    for e in done_blocked done_cancelled done_error; do
+      mode_case "$m" "automatic: an earlier run, $e, and koto knows no branch" 2 "$unsure koto didn't record the branch of its earlier run r2, which ended as $e" \
+        "auto; on_branch r1 later; first $e '{}'"
+      mode_case "$m" "automatic: an earlier run, $e, on another branch" 2 "$not its earlier koto run r2 ended as $e, and no later run on its branch finished that" \
+        "auto; on_branch r1 later; first $e '{}' work"
+      mode_case "$m" "automatic: an earlier run, $e, on the same branch" 0 "$did" "auto; on_branch r1 later; first $e '{}' later"
+      mode_case "$m" "automatic: an earlier run, $e, and koto doesn't know the later one's branch" 2 "$not its earlier koto run r2 ended as $e" \
+        "auto; first $e '{}' later"
+      mode_case "$m" "automatic: an earlier run, $e, and a part of the later branch" 2 "$not its earlier koto run r2 ended as $e" \
+        "auto; on_branch r1 later; first $e '{}' late"
+    done
+    mode_case "$m" "automatic: neither run's branch is known" 2 "$unsure koto didn't record the branch of its earlier run r2" \
+      'auto; first done_blocked "{}"'
+    mode_case "$m" "automatic: an earlier run with two branches" 2 "$unsure koto didn't record the branch of its earlier run r2" \
+      'auto; on_branch r1 later; first done_blocked "{}" later; on_branch r2 work'
+    mode_case "$m" "automatic: an earlier run with the same branch noted twice" 0 "$did" \
+      'auto; on_branch r1 later; first done_blocked "{}" later; on_branch r2 later'
+    mode_case "$m" "automatic: an earlier run with an odd branch" 2 "$unsure koto didn't record the branch of its earlier run r2" \
+      'auto; on_branch r1 "a b"; first done_blocked "{}" "a b"'
+    mode_case "$m" "automatic: an earlier run on a branch called unknown" 0 "$did" \
+      'auto; on_branch r1 unknown; first done_blocked "{}" unknown'
+    mode_case "$m" "automatic: a later run on the same branch owed nothing any more" 0 "$did" \
+      'auto; on_branch r1 later; first "done" "{\"next\": \"merge it\"}" later'
+    mode_case "$m" "automatic: an earlier run on another branch still owes something" 2 "$not the result of its koto run r2 names something" \
+      'auto; on_branch r1 later; first "done" "{\"next\": \"merge it\"}" work'
+    mode_case "$m" "automatic: an earlier run ended as done, without a pull request, and its branch is there" 0 "$did" \
+      'auto; on_branch r1 later; first "done" "{}" work'
+    mode_case "$m" "automatic: an earlier run ended as done, without a pull request, and its branch is gone" 2 "$unsure its earlier koto run r2 named no pull request, and its branch is gone" \
+      'auto; on_branch r1 later; first "done" "{}" gone'
+    mode_case "$m" "automatic: an earlier run ended as done, and nothing is known of it" 2 "$unsure koto didn't record the branch of its earlier run r2, which ended as done" \
+      'auto; on_branch r1 later; first "done" "{}"'
+    mode_case "$m" "automatic: an earlier run without a log" 2 "$unsure the log of this session's koto run r2 can't be read" \
+      'auto; on_branch r1 later; first "done" "{}" later; rm "$home/.koto/sessions/r2/koto-r2.state.jsonl"'
+    # The same branch name in another folder is another branch: r4 ended there
+    # on it after r2, and r3 before r4.
+    mode_case "$m" "automatic: a later run on a branch of that name in another folder" 2 "$not its earlier koto run r2 ended as done_blocked" \
+      'auto; on_branch r1 later; first done_blocked "{}" same; git -C "$inst/public/alpha" branch same
+      edit "$fake/runs" "(.sessions[1] | .execution_dir += \"/x\") as \$x | .sessions += [\$x + {id: \"r3\", finished_at: \"2026-01-02T10:20:00Z\"}, \$x + {id: \"r4\", finished_at: \"2026-01-02T10:30:00Z\"}]"
+      for r in r3 r4; do runlog $r ci_monitor "done" "{}"; on_branch $r same; done'
+    mode_case "$m" "automatic: three runs on one branch, and only the last ended well" 0 "$did" \
+      'auto; on_branch r1 later; first done_error "{}" later
+      edit "$fake/runs" ".sessions += [.sessions[2] | .id = \"r3\" | .finished_at = \"2026-01-02T10:20:00Z\"]"
+      runlog r3 ci_monitor done_error "{}"; on_branch r3 later'
+    mode_case "$m" "automatic: a later error in the same folder" 2 "$not its koto run r2 ended" \
+      'auto; runlog r2 ci_monitor done_error "{}"; another ".state = \"done_error\" | .finished_at = \"2026-01-02T10:55:00Z\""'
+    mode_case "$m" "automatic: an earlier error in another folder" 2 "$not its koto run r2 ended" \
+      'auto; another ".state = \"done_error\" | .finished_at = \"2026-01-02T10:10:00Z\" | .execution_dir += \"/x\""'
+    mode_case "$m" "automatic: a run that ended a moment ago" 2 "$not its last work was less than" \
+      'auto; edit "$fake/runs" ".sessions[1].finished_at = \"$(soon)\""'
+    mode_case "$m" "automatic: written in a moment ago" 2 "$not its last work was less than" \
+      'auto; line assistant "$(hours 0.01)" "{message: {stop_reason: \"end_turn\"}}" >>"$script"; edit "$state" ".updatedAt = \"$(soon)\""'
+    mode_case "$m" "automatic: blocked, and its folder is gone" 2 "$unsure the folder of its koto run r1" \
+      'blocked; edit "$fake/runs" ".sessions[1].execution_dir += \"/x\""'
+    mode_case "$m" "automatic: blocked, and no branch checked out" 2 "$unsure its koto run r1 can't be matched" \
+      'blocked; git -C "$inst/public/alpha" checkout -q --detach work'
+    mode_case "$m" "automatic: koto fails at the runs" 2 "$unsure" 'auto; echo 1 >"$fake/runs.rc"'
+    mode_case "$m" "automatic: koto prints nothing at the runs" 2 "$unsure" 'auto; : >"$fake/runs"'
+    mode_case "$m" "automatic: koto prints half its runs" 2 "$unsure" 'auto; head -c 90 "$fake/runs" >"$work/half"; cat "$work/half" >"$fake/runs"'
+    mode_case "$m" "automatic: a run without a time" 2 "$unsure" 'auto; edit "$fake/runs" "del(.sessions[1].finished_at)"'
+    mode_case "$m" "automatic: koto refuses the session" 2 "$unsure" \
+      'auto; echo 3 >"$fake/runs.rc"; echo "error: session refused" >"$fake/runs.err"; : >"$fake/runs"'
+    nolog="$unsure the log of this session's koto run r1 can't be read"
+    mode_case "$m" "automatic: a run without a log" 2 "$nolog" 'auto; rm "$log"'
+    mode_case "$m" "automatic: an empty log" 2 "$nolog" 'auto; : >"$log"'
+    mode_case "$m" "automatic: a log that was cut off" 2 "$nolog" 'auto; head -c 200 "$log" >"$work/half"; cat "$work/half" >"$log"'
+    mode_case "$m" "automatic: a run without a result" 2 "$nolog" 'auto; sed "\$d" "$log" >"$work/half"; cat "$work/half" >"$log"'
+    mode_case "$m" "automatic: a result from before the end" 2 "$nolog" \
+      'auto; line transitioned x "{payload: {from: \"done\", to: \"done\"}}" >>"$log"'
+    mode_case "$m" "automatic: a log with another end than koto's list" 2 "$nolog" 'auto; runlog r1 ci_monitor done_error "{}"'
+    mode_case "$m" "automatic: a pull request elsewhere" 2 "$nolog" 'auto; runlog r1 ci_monitor "done" "{\"pr\": \"https://example.org/5\"}"'
+    mode_case "$m" "automatic: a run without a beginning" 2 "$unsure" 'auto; edit "$fake/runs" "del(.sessions[1].created_at)"'
+    for owes in waiting question next; do
+      mode_case "$m" "automatic: a result that still owes something: $owes" 2 "$not the result of its koto run r1 names something that's still to be done" \
+        'auto; runlog r1 ci_monitor "done" "{\"pr\": \"https://github.com/example/alpha/pull/5\", \"'$owes'\": \"x\"}"'
+      mode_case "$m" "automatic: a result with an empty $owes" 0 "$did" \
+        'auto; runlog r1 ci_monitor "done" "{\"pr\": \"https://github.com/example/alpha/pull/5\", \"'$owes'\": \"\"}"'
+    done
+    # It only waited for a person to merge its own pull request.
+    five=https://github.com/example/alpha/pull/5
+    mode_case "$m" "automatic: waited for the merge" 0 "$did" "auto; waits_for $five:human"
+    mode_case "$m" "automatic: waited for the merge, written twice" 0 "$did" "auto; waits_for $five:human,$five:human"
+    mode_case "$m" "automatic: blocked, and waited for the merge" 0 "$did" \
+      "blocked; runlog r1 ci_monitor done_blocked '{\"pr\": \"$five\", \"waiting\": \"$five:human\"}'"'; edit "$fake/gh.merges" ".data.r0 = {one: .data.r0.merged.nodes[0]}"'
+    for w in https://github.com/example/alpha/pull/6:human https://github.com/example/beta/pull/5:human \
+      https://github.com/other/alpha/pull/5:human "#5:human" alpha#5:human example/alpha#5:human 5:human "$five" "$five:" "$five:predecessor" \
+      "$five:human " " $five:human" "$five:human," ",$five:human" "$five:human, $five:human" "$five:human,$five:predecessor" \
+      "$five:human,https://github.com/example/alpha/pull/6:human" "$five:human and more" "$five:Human" "x$five:human" human; do
+      mode_case "$m" "automatic: waits for something else: $w" 2 "$owed" "auto; waits_for '$w'"
+    done
+    mode_case "$m" "automatic: waits for a merge, in a list" 2 "$owed" "auto; runlog r1 ci_monitor 'done' '{\"pr\": \"$five\", \"waiting\": [\"$five:human\"]}'"
+    mode_case "$m" "automatic: waits for a merge, and names no pull request" 2 "$owed" \
+      "auto; runlog r1 ci_monitor 'done' '{\"waiting\": \"$five:human\"}'"
+    mode_case "$m" "automatic: waits for a merge, and both addresses are empty" 2 "$owed" \
+      "auto; runlog r1 ci_monitor 'done' '{\"pr\": \"\", \"waiting\": \":human\"}'"
+    for owes in question next; do
+      mode_case "$m" "automatic: waited for the merge, and a $owes" 2 "$owed" \
+        "auto; runlog r1 ci_monitor 'done' '{\"pr\": \"$five\", \"waiting\": \"$five:human\", \"$owes\": \"x\"}'"
+    done
+    for from in verification verification_plan verification_ready verification_deferred ci_monitor ci_pass_counting; do
+      mode_case "$m" "automatic: blocked at $from" 0 "$did" "blocked; runlog r1 $from done_blocked '{}'"
+    done
+    for from in implementation analysis take_issue "done" release_issue verification_new odd-name; do
+      mode_case "$m" "automatic: blocked at $from" 2 "$not its koto run r1 was blocked before its change was checked" \
+        "blocked; runlog r1 $from done_blocked '{}'"
+    done
+    back='blocked; runlog r1 release_issue done_blocked "{}"; edit "$log" "if .payload.from == \"entry\" then .payload.from = \"FROM\" else . end" -c'
+    mode_case "$m" "automatic: blocked at ci_monitor, and the issue was given back" 0 "$did" "$(printf '%s' "$back" | sed s/FROM/ci_monitor/)"
+    mode_case "$m" "automatic: blocked at implementation, and the issue was given back" 2 "$not its koto run r1 was blocked before" \
+      "$(printf '%s' "$back" | sed s/FROM/implementation/)"
+    mode_case "$m" "automatic: blocked, and something is still owed" 2 "$not the result of its koto run r1 names" \
+      'blocked; runlog r1 ci_monitor done_blocked "{\"next\": \"merge it\"}"'
+    mode_case "$m" "automatic: told something after its last turn" 2 "$not it was told something after its last turn" \
+      'auto; queue 2026-01-02T11:10:00.000Z enqueue; queue 2026-01-02T11:11:00.000Z remove'
+    mode_case "$m" "automatic: automatic.sh is missing" 2 "$unsure automatic.sh" 'auto; rm "$root/.niwa/answers/automatic.sh"'
+    mode_case "$m" "automatic: automatic.sh is empty" 2 "$unsure automatic.sh" 'auto; : >"$root/.niwa/answers/automatic.sh"'
+    mode_case "$m" "automatic: automatic.sh was cut off" 2 "$unsure automatic.sh" \
+      'auto; sed "/^# merged_since:/,\$d" "$scripts/automatic.sh" >"$root/.niwa/answers/automatic.sh"'
+    mode_case "$m" "automatic: blocked, on the default branch" 2 "$unsure its koto run r1 can't be matched" \
+      'blocked; git -C "$inst/public/alpha" symbolic-ref HEAD refs/heads/main'
+    mode_case "$m" "automatic: blocked, and no default branch known" 2 "$unsure the default branch" \
+      'blocked; git -C "$inst/public/alpha" symbolic-ref -d refs/remotes/origin/HEAD'
+  done
+  # The run ended as done_blocked, its request was closed as blocked and given
+  # up, and the pull request merged afterwards.
+  asked='blocked; edit "$fake/request" ".legs.work |= (.result.status = \"failure\" | .result_final_state = \"done_blocked\"
+    | .result.payload.outcome = \"blocked\") | .close_disposition = \"request_abandoned\""'
+  for m in over late; do
+    mode_case "$m" "automatic: a request closed as blocked" 0 "$did" "request closed; $asked"
+    mode_case "$m" "without automatic: a request closed as blocked" 2 "$not its koto request was closed as blocked" \
+      "request closed; $asked; echo on >\"\$switch\""
+    mode_case "$m" "automatic: a request given up after the work" 0 "$did" \
+      'request closed ".close_disposition = \"request_abandoned\""; auto'
+    mode_case "$m" "automatic: a request closed as failed" 2 "$not its koto request was closed without" \
+      'part failure done_error error; auto'
+    # A request nobody closed, though the session answered it.
+    open="$not its koto request is still open"
+    mode_case "$m" "without automatic: a request it answered" 2 "$open" 'request open; auto; echo on >"$switch"'
+    for e in "failure done_blocked blocked" "failure done_error error" "success done_cancelled cancelled" "success done_stopped waiting" "success done deferred"; do
+      mode_case "$m" "automatic: an open request that ended as $e" 2 "$open" "part $e; edit \"\$fake/request\" '.request_state = \"open\"'; auto"
+    done
+    mode_case "$m" "automatic: an open request without an answer" 2 "$open" 'request open ".legs.work |= (.result = null | .disposition = \"open\")"; auto'
+    mode_case "$m" "automatic: an open request with one part unanswered" 2 "$open" \
+      'request open ".legs.more = (.legs.work | .name = \"more\" | .result = null | .disposition = \"open\")"; auto'
+    for owes in waiting question next; do
+      mode_case "$m" "automatic: an open request that names something in $owes" 2 "$open" \
+        "request open '.legs.work.result.payload.$owes = \"a clause\"'; auto"
+    done
+    mode_case "$m" "automatic: an answer koto gives no time for" 2 "$unsure koto doesn't say when this session answered" \
+      'request open; sed -i.old /leg_result/d "$home/.koto/requests/r1/request.jsonl"; auto'
+    mode_case "$m" "automatic: an open request it answered 23 hours ago" 2 "$not its koto request was never closed; if nothing else happens it may go from" \
+      'request open; sed "s/2026-01-02T11:00:00Z/$(hours 23)/" "$home/.koto/requests/r1/request.jsonl" >"$work/new"; cat "$work/new" >"$home/.koto/requests/r1/request.jsonl"; auto'
+    mode_case "$m" "automatic: an open request, and no pull request" 2 "$not its last koto run opened no" 'request open; auto; runlog r1 ci_monitor "done" "{}"'
+  done
+  named="$not everything else is met; its koto request was never closed, so it's only named now and goes at the next pass"
+  over "automatic: an open request it answered" 0 "$did; its koto request was never closed" 'request open; auto'
+  # Its words may say that something is owed. Nothing here reads them.
+  over "automatic: an open request, and a clause is owed by its words" 0 "$did" \
+    'request open ".legs.work.result.payload.reason = \"All done. One clause is still owed.\""; auto'
+  two='request open; mkdir "$home/.koto/requests/r2"; cp "$home/.koto/requests/r1/request.jsonl" "$home/.koto/requests/r2/"; auto; '
+  over "automatic: two requests, one closed and one it answered" 0 "$did; its koto request was never closed" \
+    "$two"'jq -c ".request_state = \"closed\" | .close_disposition = \"all_resolved\"" "$fake/request" >"$fake/request.r2"'
+  over "automatic: two requests, one failed and one it answered" 2 "$not its koto request was closed without" \
+    "$two"'jq -c ".request_state = \"closed\" | .close_disposition = \"all_resolved\" | .legs.work.result.status = \"failure\"" "$fake/request" >"$fake/request.r2"'
+  over "automatic: two requests, one unanswered and one it answered" 2 "$open" "$two"'jq -c ".legs.work.result = null" "$fake/request" >"$fake/request.r2"'
+  late "automatic: an open request, and its pull request was closed" 2 "$not a koto run ended without" 'request open; auto; one CLOSED null'
+  late "automatic: the first time everything is met" 2 "$named" 'request open; auto'
+  note=$home/.local/state/tsukumogami/named/unit
+  name="automatic: a moment later"
+  run over.sh late
+  expect 2 "$named"
+  before() { sed "1s/.*/$(($(date +%s) - $1))/" "$note" >"$work/older"; cat "$work/older" >"$note"; }
+  name="automatic: in a later pass"
+  before 60
+  run over.sh late
+  expect 0 "$did; its koto request was never closed"
+  name="automatic: in a later pass, by the listing's own question"
+  run over.sh automatic
+  expect 0 "$did; its koto request was never closed"
+  for change in 'queue 2026-01-02T10:59:00.000Z enqueue; queue 2026-01-02T11:00:02.000Z popAll; line assistant 2026-01-02T11:00:03.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"; edit "$state" ".updatedAt = \"2026-01-02T11:00:05Z\""' \
+    'one MERGED "\"2026-01-02T12:01:00Z\""' 'edit "$fake/runs" ".sessions[1].finished_at = \"2026-01-02T10:51:00Z\""' \
+    'another ".finished_at = \"2026-01-02T10:10:00Z\" | .execution_dir += \"/x\""; runlog r2 x "done" "{}"' \
+    'sed "s/T11:00:00Z/T11:00:09Z/" "$home/.koto/requests/r1/request.jsonl" >"$work/new"; cat "$work/new" >"$home/.koto/requests/r1/request.jsonl"' \
+    'echo x >"$note"' 'rm "$note"' 'before -9000'; do
+    name="automatic: named, and then: $change"
+    start
+    request open
+    auto
+    run over.sh late
+    before 60
+    eval "$change"
+    run over.sh late
+    expect 2 "$named"
+  done
+  name="automatic: only the late check notes that it was named"
+  start
+  request open
+  auto
+  for m in over last full automatic; do run over.sh "$m"; done
+  expect 2 "$named"
+  [ ! -e "${note%/*}" ] || fail "noted it"
+  name="automatic: named, and then kept"
+  run over.sh late
+  before 60
+  echo "keep worker_one" >>"$switch"
+  run over.sh late
+  expect 2 "kept: this machine's keep list"
+  if [ "$(id -u)" != 0 ]; then
+    late "automatic: it can't be noted that it was named" 2 "$unsure it can't be noted" \
+      'request open; auto; mkdir -p "$home/.local/state"; chmod 500 "$home/.local/state"'
+  fi
+  # koto warns about an object it wrote itself (koto#1232).
+  probe='echo "warning: skipping an object: koto-probe" >"$fake/runs.err"'
+  late "automatic: koto warns when it lists the runs" 2 "$unsure koto can't list the runs" "auto; $probe"
+  late "without automatic: the same warning" 0 "finished: the session that started it says so" "$probe"
+  late "automatic: a request closed as blocked, and never merged" 2 "$not a koto run ended without" \
+    "request closed; $asked"'; echo "{\"data\":{\"r0\":{\"merged\":{\"nodes\":[]}}}}" >"$fake/gh.merges"'
+  late "automatic: its pull request is open" 2 "$not a pull request of one" 'auto; one OPEN null'
+  late "automatic: its pull request was closed" 2 "$not a koto run ended without" 'auto; one CLOSED null'
+  late "automatic: merged a moment ago" 2 "$not its last work was less" 'auto; one MERGED "\"$(soon)\""'
+  late "automatic: blocked, and merged before it began" 2 "$not a koto run ended without" \
+    'blocked; edit "$fake/gh.merges" ".data.r0.merged.nodes[0].mergedAt = \"2026-01-02T10:00:00Z\""'
+  late "automatic: blocked, and merged before it ended" 0 "$did" \
+    'blocked; edit "$fake/gh.merges" ".data.r0.merged.nodes[0].mergedAt = \"2026-01-02T10:40:00Z\""'
+  late "automatic: blocked, and something else was merged" 2 "$not a koto run ended without a merged pull request of its last commit" \
+    'blocked; edit "$fake/gh.merges" ".data.r0.merged.nodes[0].headRefOid = \"y\""'
+  late "automatic: blocked, and a commit was made after it" 2 "$not a koto run ended without a merged pull request of its last commit" \
+    'blocked; git -C "$inst/public/alpha" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m two'
+  late "automatic: blocked, and it isn't said which commit was merged" 2 "$unsure" \
+    'blocked; edit "$fake/gh.merges" "del(.data.r0.merged.nodes[0].headRefOid)"'
+  theirs='blocked; runlog r1 ci_monitor done_blocked "{\"pr\": \"https://github.com/example/alpha/pull/5\"}"; '
+  late "automatic: blocked, and it named the merged pull request" 0 "$did" \
+    "$theirs"'edit "$fake/gh.merges" ".data.r0 = {one: .data.r0.merged.nodes[0]}"'
+  late "automatic: blocked, and what it named was merged with another commit" 2 "$not a koto run ended without" \
+    "$theirs"'edit "$fake/gh.merges" ".data.r0 = {one: (.data.r0.merged.nodes[0] | .headRefOid = \"y\")}"'
+  late "automatic: blocked, and only a fork's was merged" 2 "$not a koto run ended without" \
+    'blocked; edit "$fake/gh.merges" ".data.r0.merged.nodes[0].isCrossRepository = true"'
+  late "automatic: blocked, and it isn't said where it came from" 2 "$unsure" \
+    'blocked; edit "$fake/gh.merges" "del(.data.r0.merged.nodes[0].isCrossRepository)"'
+  late "automatic: blocked, and never merged" 2 "$not a koto run ended without" 'blocked; merges "{\"merged\":{\"nodes\":[]}}"'
+  older='another ".finished_at = \"2026-01-02T10:10:00Z\" | .execution_dir += \"/x\""
+    runlog r2 ci_monitor "done" "{\"pr\": \"https://github.com/example/beta/pull/6\"}"
+    second() { edit "$fake/gh.merges" ".data.r1 = {one: {state: \"$1\", mergedAt: null, headRefOid: \"z\", isCrossRepository: false}}"; }'
+  late "automatic: an earlier run's pull request is open" 2 "$not a pull request of one" \
+    'auto; eval "$older"; second OPEN'
+  late "automatic: an earlier run's pull request was closed" 0 "$did" \
+    'auto; eval "$older"; second CLOSED'
+  # The same in the same folder: its pull request is asked for by its number.
+  # earlier STATE OF THE RUN, BRANCH, STATE OF ITS PULL REQUEST.
+  earlier() {
+    auto
+    on_branch r1 later
+    first "$1" "{\"pr\": \"https://github.com/example/beta/pull/6\"}" "$2"
+    edit "$fake/gh.merges" ".data.r1 = {one: {state: \"$3\", mergedAt: (if \"$3\" == \"MERGED\" then \"2026-01-02T11:00:00Z\" else null end),
+      headRefOid: \"z\", isCrossRepository: false}}"
+  }
+  for at in later work gone ""; do
+    late "automatic: an earlier run in the same folder, done on '$at', and its pull request is open" 2 "$not a pull request of one of its koto runs is still open" "earlier done '$at' OPEN"
+    for s in MERGED CLOSED; do
+      late "automatic: an earlier run in the same folder, done on '$at', and its pull request is $s" 0 "$did" "earlier done '$at' $s"
+    done
+  done
+  # Any other end keeps the session, whatever became of its pull request, unless
+  # a later run on its branch settled it.
+  for e in done_blocked done_cancelled done_error done_new; do
+    for s in OPEN MERGED CLOSED; do
+      late "automatic: an earlier run in the same folder, $e on 'work', and its pull request is $s" 2 "$not its earlier koto run r2 ended as $e, and no later run on its branch finished that" \
+        "earlier $e work $s"
+      late "automatic: an earlier run in the same folder, $e on no known branch, and its pull request is $s" 2 "$unsure koto didn't record the branch of its earlier run r2, which ended as $e" \
+        "earlier $e '' $s"
+    done
+    late "automatic: an earlier run in the same folder, $e on 'later', and its pull request is open" 2 "$not a pull request of one of its koto runs is still open" "earlier $e later OPEN"
+    for s in MERGED CLOSED; do
+      late "automatic: an earlier run in the same folder, $e on 'later', and its pull request is $s" 0 "$did" "earlier $e later $s"
+    done
+  done
+  late "automatic: an earlier run's pull request is asked for by its number" 0 "$did" 'earlier "done" work MERGED'
+  grep -q 'r1:repository(owner:"example",name:"beta"){one:pullRequest(number:6)' "$fake/gh.calls" || fail "asked: $(cat "$fake/gh.calls")"
+  late "automatic: GitHub leaves out an earlier run in the same folder" 2 "$unsure" 'earlier "done" gone OPEN; edit "$fake/gh.merges" "del(.data.r1)"'
+  for w in $five:human $five:human,$five:human; do
+    late "automatic: it says what it waited for: $w" 0 "$did; waited for a person to merge $five; merged on 2026-01-02" "auto; waits_for $w"
+    late "automatic: waited for the merge, and it was closed: $w" 2 "$not a koto run waited for a person to merge its pull request, and that was closed instead" \
+      "auto; waits_for $w; one CLOSED null"
+    late "automatic: waited for the merge, and it's still open: $w" 2 "$not a pull request of one" "auto; waits_for $w; one OPEN null"
+  done
+  late "automatic: waited for the merge, a moment ago" 2 "$not its last work was less" "auto; waits_for $five:human; "'one MERGED "\"$(soon)\""'
+  late "automatic: waited for the merge, and GitHub fails" 2 "$unsure GitHub" "auto; waits_for $five:human; echo 1 >\"\$fake/gh.rc\""
+  late "automatic: waited for the merge, and GitHub leaves it out" 2 "$unsure" "auto; waits_for $five:human; merges '{\"one\":null}'"
+  late "automatic: waited for the merge, and GitHub says no more" 2 "$unsure" "auto; waits_for $five:human; : >\"\$fake/gh.merges\""
+  # For an earlier run a closed pull request is enough, unless it waited for the merge.
+  six=https://github.com/example/beta/pull/6
+  late "automatic: an earlier run waited for a merge, and it was closed" 2 "$not a koto run waited for a person to merge" \
+    'auto; eval "$older"; second CLOSED; runlog r2 ci_monitor "done" "{\"pr\": \"$six\", \"waiting\": \"$six:human\"}"'
+  late "automatic: an earlier run waited for the last one's merge" 2 "$not the result of its koto run r2 names" \
+    'auto; eval "$older"; second CLOSED; runlog r2 ci_monitor "done" "{\"pr\": \"$six\", \"waiting\": \"$five:human\"}"'
+  late "automatic: without waiting, nothing is said about it" 0 "$did" auto
+  case $said in *"waited for"*) fail "said: $said" ;; esac
+  late "automatic: an open request, and its own answer waits for the merge" 2 "$not its koto request" \
+    "request open '.legs.work.result.payload.waiting = \"$five:human\"'; auto"
+  late "automatic: GitHub leaves an earlier run out" 2 "$unsure" 'auto; eval "$older"'
+  late "automatic: an open question" 2 "$not a question" 'auto; edit "$fake/questions" ".questions = [{id: \"q1\"}]"'
+  late "automatic: another branch's pull request is open" 2 "$not pull request #7" 'auto; edit "$fake/gh" ".data.b0.open.nodes = [{number: 7}]"'
+  late "automatic: gh prints nothing" 2 "$unsure" 'auto; : >"$fake/gh.merges"'
+  late "automatic: gh answers with an error" 2 "$unsure" 'auto; edit "$fake/gh.merges" ".errors = [{message: \"no\"}]"'
+  late "automatic: gh prints half an answer" 2 "$unsure" 'auto; printf "{\"data\":{\"r0\":" >"$fake/gh.merges"'
+  late "automatic: an unknown state" 2 "$unsure" 'auto; one ODD null'
+  name="automatic: what gh is asked"
+  start
+  auto
+  run over.sh late
+  grep -q 'r0:repository(owner:"example",name:"alpha"){one:pullRequest(number:5){state mergedAt headRefOid isCrossRepository}}' "$fake/gh.calls" || fail "asked: $(cat "$fake/gh.calls")"
+  start
+  blocked
+  run over.sh late
+  grep -q 'r0:repository(owner:"example",name:"alpha"){merged:pullRequests(headRefName:"work",states:MERGED' "$fake/gh.calls" ||
+    fail "asked: $(cat "$fake/gh.calls")"
+
+  # --- Open questions and pull requests: only the late check can read them ---
+  question='edit "$fake/questions" ".questions = [{id: \"q1\"}]"'
+  pull='edit "$fake/gh" ".data.b0.open.nodes = [{number: 7}]"'
+  over "an open question" 0 "finished:" "$question"
+  late "an open question" 2 "$not a question" "$question"
+  over "an open pull request" 0 "finished:" "$pull"
+  late "an open pull request" 2 "$not pull request #7 is still open" "$pull"
+  late "no pull request, with the manager's word" 0 "finished:" 'edit "$fake/gh" ".data.b0.merged.nodes = []"'
+  # Which session an unread record is filed under doesn't matter: it may hold a
+  # question for this one.
+  for r in "\"anchor-$W\"" "\"anchor-$M\"" "\"anchor-x\"" "{}" "null" "{\"session\": \"anchor-x\", \"reason\": \"unreadable\"}"; do
+    late "a record koto couldn't read: $r" 2 "$unsure koto can't read all of its records" "edit \"\$fake/questions\" '.unread = [$r]'"
+  done
+  late "unread isn't a list" 2 "$unsure koto can't read all" 'edit "$fake/questions" ".unread = \"some\""'
+  late "unread is empty" 0 "finished:" 'edit "$fake/questions" ".unread = []"'
+  late "a part of koto's answer this doesn't know" 2 "$unsure koto's list of open questions has a field that these scripts don't know: \"unreadable\"" 'edit "$fake/questions" ".unreadable = [{part: \"a session\"}]"'
+  late "a number this doesn't know" 2 "$unsure koto's list of open questions has a field that these scripts don't know: \"left_out\"" 'edit "$fake/questions" ".left_out = 2"'
+  late "a part this doesn't know, and it's empty" 0 "finished:" 'edit "$fake/questions" ".left_out = 0 | .limits = []"'
+  late "another version of koto's answer" 2 "$unsure koto can't list" 'edit "$fake/questions" ".v = 2"'
+  records='r="$fake/anchor-$W/ctx/koto/decisions"; mkdir -p "$r"; echo "{\"kind\": \"judgment\"}" >"$r/000000000001"; '
+  late "its question records are whole" 0 "finished:" "$records"
+  late "a question record that's cut off" 2 "$unsure its question records" "$records"'printf "{\"kind\": \"esc" >"$r/000000000002"'
+  late "a question record that's empty" 2 "$unsure its question records" "$records"': >"$r/000000000002"'
+  late "a question record that's too large" 2 "$unsure its question records" "$records"'
+    { printf "{\"kind\": \"escalate\", \"text\": \""; head -c 16384 /dev/zero | tr "\\000" a; echo "\"}"; } >"$r/000000000002"'
+  late "a large question record koto still reads" 0 "finished:" "$records"'
+    { printf "{\"kind\": \"escalate\", \"text\": \""; head -c 16000 /dev/zero | tr "\\000" a; echo "\"}"; } >"$r/000000000002"'
+  late "a question record that's a link" 2 "$unsure its question records" "$records"'mv "$r/000000000001" "$r/../one"; ln -s "$r/../one" "$r/000000000001"'
+  late "a question record of another shape" 2 "$unsure its question records" "$records"'echo "[]" >"$r/000000000002"'
+  if [ "$(id -u)" != 0 ]; then
+    late "a question record it can't open" 2 "$unsure its question records" "$records"': >"$r/000000000002"; chmod 0 "$r/000000000002"'
+    late "its question records can't be opened" 2 "$unsure its question records" "$records"'chmod 0 "$r"'
+  fi
+  late "koto fails at the questions" 2 "$unsure" 'echo 1 >"$fake/questions.rc"'
+  late "koto prints nothing at the questions" 2 "$unsure" ': >"$fake/questions"'
+  late "koto warns at the questions" 2 "$unsure" 'echo "warning: using the local copy" >"$fake/questions.err"'
+  late "koto set up for another store" 2 "$unsure" 'echo local >"$fake/backend"'
+  late "no record of the store" 2 "$unsure" 'rm -r "$fake/anchor-$W"'
+  late "gh fails" 2 "$unsure" 'echo 1 >"$fake/gh.rc"'
+  late "gh prints nothing" 2 "$unsure" ': >"$fake/gh"'
+  late "gh prints half an answer" 2 "$unsure" 'printf "{\"data\":{\"b0\":" >"$fake/gh"'
+  late "gh answers with an error" 2 "$unsure" 'edit "$fake/gh" ".errors = [{message: \"no\"}]"'
+  late "gh leaves a repository out" 2 "$unsure" 'edit "$fake/gh" ".data.b0 = null"'
+  late "gh answers for fewer branches" 2 "$unsure" 'git -C "$inst/public/alpha" branch more'
+  late "a repository that isn't on GitHub" 2 "$unsure" 'git -C "$inst/public/alpha" remote set-url origin /srv/alpha.git'
+  late "a repository without a remote" 2 "$unsure" 'git -C "$inst/public/alpha" remote remove origin; git -C "$inst/public/alpha" branch work2'
+  late "a repository git can't read" 2 "$unsure" 'echo broken >"$inst/public/alpha/.git/HEAD"'
+  late "no repository" 2 "$unsure" 'rm -rf "$inst/public"'
+  # Repositories it doesn't look into.
+  unseen="$unsure a repository in its instance lies deeper than this looks"
+  tree='mkdir -p "$inst/.niwa/worktrees/w"; echo "gitdir: $inst/public/alpha/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a clone three folders deep" 2 "$unseen, or is a part of another: public/alpha/sub" 'git init -q "$inst/public/alpha/sub"'
+  late "a deep clone, and an instance behind a link" 2 "$unseen, or is a part of another: x/y/z" \
+    'mv "$inst" "$root/real"; ln -s real "$inst"; git init -q "$inst/x/y/z"'
+  late "a deep clone whose path is spelled another way" 2 "$unseen, or is a part of another: /other/unit/x/y/z" \
+    "git init -q \"\$inst/x/y/z\"; its find 'case \$* in *git.end*) \$real \"\$@\" | sed \"s,^.*/x/y/z/,/other/unit/x/y/z/,\"; exit ;; esac; exec \$real \"\$@\"'"
+  # Nothing is left of this path, so the whole one is said. Its end may be lost.
+  whole_path=1
+  late "a clone in a folder whose name begins with a line end" 2 "$unseen, or is a part of another: $inst/" 'mkdir -p "$inst/
+b/.git"'
+  whole_path=
+  late "a clone far down, and the request is closed" 2 "$unseen" 'request closed; mkdir -p "$inst/public/alpha/a/b/c/d/.git"'
+  late "a clone in a hidden folder" 2 "$unseen" 'git init -q "$inst/.niwa/one"'
+  late "a clone in a folder that's no clone itself" 2 "$unseen" 'git init -q "$inst/x/y/z"'
+  late "a worktree of one of its clones" 0 "finished:" "$tree"
+  late "a worktree of one of its clones, and an instance behind a link" 0 "finished:" \
+    'mv "$inst" "$root/real"; ln -s real "$inst"; mkdir -p "$inst/.niwa/worktrees/w"; echo "gitdir: $(cd -P "$inst" && pwd -P)/public/alpha/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree of a clone somewhere else" 2 "$unseen" "$tree; "'echo "gitdir: /elsewhere/alpha/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree of a clone that's too deep" 2 "$unseen" "$tree; "'echo "gitdir: $inst/public/alpha/sub/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree of a clone in a hidden folder" 2 "$unseen" "$tree; "'echo "gitdir: $inst/.niwa/one/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree that leads out by dots" 2 "$unseen" "$tree; "'echo "gitdir: $inst/../o/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree whose file is empty" 2 "$unseen" "$tree; "': >"$inst/.niwa/worktrees/w/.git"'
+  late "a worktree of a clone whose name begins with two dots" 2 "$unseen" "$tree; "'echo "gitdir: $inst/public/..odd/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
+  late "a submodule" 2 "$unseen" 'mkdir "$inst/public/alpha/sub"; echo "gitdir: ../.git/modules/sub" >"$inst/public/alpha/sub/.git"'
+  [ "$(id -u)" = 0 ] || late "a folder far down that can't be read" 2 "$unsure its instance can't all be searched for repositories" \
+    'mkdir -p "$inst/public/alpha/a/b/c"; chmod 000 "$inst/public/alpha/a/b/c"'
+  late "a file name with a line end in it" 2 "$unseen" 'mkdir -p "$inst/public/alpha/a
+b/.git"'
+  late "find leaves out the end" 2 "$unsure its instance can't all be searched for repositories" \
+    "its find 'case \$* in *git.end*) \$real \"\$@\" | grep -v \"git.end\\\$\"; exit ;; esac; exec \$real \"\$@\"'"
+  # Where a clone comes from and sends its branches.
+  more="$unsure one of its repositories has another remote than origin, or more than one address"
+  c='git -C "$inst/public/alpha" config --add'
+  only='; git -C "$inst/public/alpha" branch -q -D work'
+  late "a second remote" 2 "$more" "$c remote.fork.url https://github.com/other/alpha.git"
+  late "a second remote, and only the default branch" 2 "$more" "$c remote.fork.url https://github.com/other/alpha.git$only"
+  late "a second address" 2 "$more" "$c remote.origin.url https://github.com/other/alpha.git"
+  late "another address to push to" 2 "$more" "$c remote.origin.pushurl https://github.com/other/alpha.git"
+  late "another remote to push to" 2 "$more" "$c remote.pushDefault fork"
+  late "a branch that follows an address" 2 "$more" "$c branch.work.remote https://github.com/other/alpha.git"
+  late "a branch that's pushed to an address" 2 "$more" "$c branch.work.pushRemote https://github.com/other/alpha.git"
+  late "a branch that's gone and followed an address" 2 "$more" "$c branch.gone.remote https://github.com/other/alpha.git"
+  late "a remote by another name" 2 "$more" 'git -C "$inst/public/alpha" remote rename origin up'
+  late "branches that follow origin and each other" 0 "finished:" \
+    "$c remote.pushDefault origin; $c branch.work.remote origin; $c branch.main.remote .; $c branch.work.pushRemote origin"
+  late "git leaves out the second remote the first time" 2 "$unsure one of its repositories doesn't say where it comes from" \
+    "$c remote.fork.url x; its git 'case \$* in *--get-regexp*) [ -e \$n ] || { : >\$n; \$real \"\$@\" | grep -v fork; exit; } ;; esac; exec \$real \"\$@\"'"
+  late "only the default branch" 0 "finished:" 'git -C "$inst/public/alpha" branch -q -D work'
+  # Each program the lookup uses fails from the first time it's needed there.
+  # The instance's branches are listed right before.
+  for t in jq mv cat; do
+    late "$t fails while the branches are looked up" 2 "$unsure" "$pull; breaks $t"
+  done
+  # Once per call of jq in the lookup, so that each of them has to be checked.
+  for k in 1 2 3 4 5; do
+    late "jq fails at step $k of the lookup" 2 "$unsure" "$pull; breaks jq $k 5"
+    late "jq says nothing at step $k of the lookup" 2 "$unsure" "$pull; breaks jq $k 0"
+    late "jq answers and still fails at step $k of the lookup" 2 "$unsure" "$pull; breaks jq $k 5 99"
+  done
+  late "git leaves a branch out the first time" 2 "$unsure the branches" \
+    "$pull; its git 'case \$* in *for-each-ref*) [ -e \$n ] || { : >\$n; \$real \"\$@\" | grep -v ^work; exit; } ;; esac; exec \$real \"\$@\"'"
+  late "mv moves the names and still fails" 2 "$unsure" "$pull; its mv 'case \$2 in */names) \$real \"\$@\"; exit 5 ;; esac; exec \$real \"\$@\"'"
+  late "cat adds the names and still fails" 2 "$unsure" "$pull; breaks cat 3 5 99"
+  more='git -C "$inst/public/alpha" branch work2'
+  late "a name is lost when they're listed" 2 "$unsure its branches can't be looked up" "$more; breaks jq 1 0 2"
+  late "a name is lost when they're added" 2 "$unsure its branches can't be looked up" "$more; breaks cat 3 0 1"
+  late "an open pull request in a repository called .github" 2 "$not pull request #7" \
+    'mkdir "$inst/public/.github"; cp -R "$inst/public/alpha/.git" "$inst/public/.github/.git"; git -C "$inst/public/.github" branch -m work other
+     edit "$fake/gh" ".data.b1 = {open: {nodes: [{number: 7}]}, merged: {nodes: []}}"'
+  late "a clone without branches" 2 "$unsure the branches" \
+    'git -C "$inst/public/alpha" checkout -q --detach; git -C "$inst/public/alpha" branch -q -D main work'
+  late "a merge that may be the default branch's" 2 "$unsure the default branch" \
+    'request closed; git -C "$inst/public/alpha" symbolic-ref -d refs/remotes/origin/HEAD'
+  late "koto says a run isn't open, and something else too" 2 "$unsure" 'echo "one session was refused" >"$fake/needed"'
+  # koto refuses a session it accepted before: a message, and a status that
+  # isn't 0.
+  for call in origin word needed questions backend; do
+    late "koto refuses the session: $call" 2 "$unsure" \
+      'echo 3 >"$fake/$call.rc"; echo "error: session refused" >"$fake/$call.err"; : >"$fake/$call"'
+  done
+  late "a branch git can't read" 2 "$unsure the branches" ': >"$inst/public/alpha/.git/refs/heads/broken"'
+  late "an open pull request without its number" 2 "$unsure" 'edit "$fake/gh" ".data.b0.open.nodes = [{}]"'
+  late "koto only warns when asked whether a run is open" 2 "$unsure" 'echo "warning: stale" >"$fake/needed.err"'
+  late "a repository that is a worktree" 2 "$unsure one of its repositories" 'mkdir "$inst/public/beta"; echo "gitdir: x" >"$inst/public/beta/.git"'
+  late "a repository that is a link" 2 "$unsure one of its repositories" 'mkdir "$inst/public/beta"; ln -s ../alpha/.git "$inst/public/beta/.git"'
+  late "a branch pushed under another name" 2 "$not pull request #7" \
+    'git -C "$inst/public/alpha" config branch.work.remote origin; git -C "$inst/public/alpha" config branch.work.merge refs/heads/pushed
+     echo "{\"data\":{\"b0\":{\"open\":{\"nodes\":[{\"number\":7}]},\"merged\":{\"nodes\":[]}},\"b1\":{\"open\":{\"nodes\":[]},\"merged\":{\"nodes\":[]}}}}" >"$fake/gh"'
+  name="late: what gh is asked"
+  start
+  run over.sh late
+  grep -q 'repository(owner:"example",name:"alpha"){open:pullRequests(headRefName:"work",states:OPEN' "$fake/gh.calls" ||
+    fail "asked: $(cat "$fake/gh.calls")"
+  name="over: what koto is asked"
+  start
+  run over.sh
+  grep "^shared" "$fake/calls" | grep -qvx "shared version" && fail "read the configured store, for which niwa hands it no credentials"
+  [ ! -e "$fake/gh.calls" ] || fail "asked GitHub"
+
+  # --- Missing tools, and time ---
+  for t in jq koto; do
+    over "no $t" 2 "$unsure $t isn't installed" 'without "$t"'
+  done
+  for t in git gh; do
+    late "no $t" 2 "$unsure $t isn't installed" 'without "$t"'
+  done
+  over "no temporary folder" 2 "$unsure" 'without mktemp'
+  name="over: koto hangs"
+  start
+  : >"$fake/word.hang"
+  s=$(date +%s)
+  run over.sh
+  t=$(($(date +%s) - s))
+  expect 2 "$unsure reading the records took longer"
+  [ "$t" -le 5 ] || fail "took $t seconds, not 3"
+  clock=$home/.local/state/tsukumogami/over/pass
+  # earlier SECONDS: the last pass began SECONDS earlier than it did.
+  earlier() {
+    read -r at rest <"$clock"
+    echo "$((at - $1)) $rest" >"$clock"
+  }
+  # other NAME: asks about another instance.
+  other() {
+    inst=$root/$1
+    mkdir -p "$inst"
+    run over.sh
+    inst=$root/unit
+  }
+  name="over: the next session after a hang"
+  s=$(date +%s)
+  other second
+  t=$(($(date +%s) - s))
+  expect 2 "$unsure the time for one pass was used up"
+  [ "$t" -le 1 ] || fail "took $t seconds"
+  name="over: the next pass repeats what's known"
+  rm "$fake/word.hang"
+  earlier 60
+  run over.sh
+  expect 2 "$unsure reading the records took longer"
+  name="over: and looks at the one that missed out"
+  other second
+  expect 2 "$unsure niwa's record"
+  name="over: once every session had its turn"
+  earlier 60
+  run over.sh
+  expect 0 "finished:"
+  name="over: a pass from the future"
+  echo "$(($(date +%s) + 9000)) all" >"$clock"
+  run over.sh
+  expect 0 "finished:"
+  name="over: a broken note about the pass"
+  echo "x y z" >"$clock"
+  run over.sh
+  expect 0 "finished:"
+  if [ "$(id -u)" != 0 ]; then
+    over "the pass can't be noted" 2 "$unsure the time a pass takes" 'mkdir -p "$home/.local/state"; chmod 500 "$home/.local/state"'
+  fi
+  name="over: fifty sessions, and koto hangs"
+  start
+  : >"$fake/word.hang"
+  s=$(date +%s)
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    for k in a b c d e; do
+      inst=$root/u$i$k
+      mkdir "$inst"
+      edit "$sess" '.instance_path = $p' --arg p "$inst"
+      run over.sh
+      [ "$rc" = 2 ] || fail "exit $rc"
+    done
+  done
+  t=$(($(date +%s) - s))
+  cases=$((cases + 1))
+  [ "$t" -le 15 ] || fail "the fifty took $t seconds"
+  for sig in TERM HUP; do
+    name="over: stopped by $sig"
+    start
+    : >"$fake/word.hang"
+    (cd "$root" && exec env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" NIWA_VERSION=900.71.0 \
+      "$shell" .niwa/answers/over.sh >"$work/stopped" 2>/dev/null) &
+    pid=$!
+    sleep 1
+    kill -"$sig" "$pid"
+    wait "$pid"
+    rc=$?
+    last=$(tail -n 1 "$work/stopped")
+    : >"$work/err"
+    expect 2 "$unsure reading the records took longer"
+  done
+
+  # --- before-remove.sh: which removals it touches ---
+  gone() {
+    [ ! -e "$fake/calls" ] || fail "asked koto"
+    [ ! -e "$store" ] || fail "copied notes"
+  }
+  for s in destroy destroy-workspace watch-discard worktree-sweep reap-backstop retire ""; do
+    name="before-remove: the step '$s'"
+    start
+    echo '{"at":"x"}' >"$fake/questions"
+    step=$s run before-remove.sh
+    expect 0 ""
+    gone
+  done
+  name="before-remove: a session a manager retired"
+  start
+  edit "$inst/.niwa/retired.json" '.marked_by.writer = "retire"'
+  run before-remove.sh
+  expect 0 ""
+  gone
+  name="before-remove: no mark"
+  start
+  rm "$inst/.niwa/retired.json"
+  run before-remove.sh
+  expect 0 ""
+  gone
+  name="before-remove: a session that's gone"
+  start
+  ended=1 run before-remove.sh
+  expect 0 ""
+  gone
+  for bad in '{' '{}' '{"marked_by":{"writer":"pass"}}' ''; do
+    name="before-remove: a mark that says '$bad'"
+    start
+    printf '%s' "$bad" >"$inst/.niwa/retired.json"
+    run before-remove.sh
+    expect 2 "$unsure niwa's mark"
+  done
+
+  # --- before-remove.sh: the late check decides ---
+  name="before-remove: finished"
+  start
+  run before-remove.sh
+  expect 0 "finished: checked again, and 1 of its notes copied"
+  [ "$(cat "$copy/tmp/note.md" 2>/dev/null)" = "a note" ] || fail "the note wasn't copied"
+  [ -f "$copy/LEFT-OUT.txt" ] || fail "there's no list of what was left out"
+  [ -z "$(find "$store" -name '.part-*' -o -name .queue)" ] || fail "left a half-made copy"
+  # shellcheck disable=SC2012
+  case $(ls -ld "$copy") in drwx------*) ;; *) fail "others can read the copy" ;; esac
+  for text in '' 'exit 0' 'echo done'; do
+    name="before-remove: an over.sh that is only '$text'"
+    start
+    printf '%s\n' "$text" >"$root/.niwa/answers/over.sh"
+    run before-remove.sh
+    expect 2 "$unsure the late check gave no answer"
+    [ ! -e "$copy" ] || fail "copied the notes"
+  done
+  name="before-remove: an open pull request"
+  start
+  eval "$pull"
+  run before-remove.sh
+  expect 2 "$not pull request #7 is still open"
+  [ ! -e "$store" ] || fail "copied notes"
+  name="before-remove: the same again, a moment later"
+  rm "$fake/calls"
+  : >"$fake/calls"
+  run before-remove.sh
+  expect 2 "$not pull request #7 is still open"
+  [ ! -s "$fake/calls" ] || fail "asked koto again at once"
+  name="before-remove: later, with the pull request closed"
+  edit "$fake/gh" '.data.b0.open.nodes = []'
+  sed "1s/.*/$(($(date +%s) - 1000))/" "$memory/unit" >"$work/older"
+  cat "$work/older" >"$memory/unit"
+  rm "$memory/.pass"
+  run before-remove.sh
+  expect 0 "finished:"
+  [ ! -e "$memory/unit" ] || fail "still remembers the old answer"
+  name="before-remove: an open question"
+  start
+  eval "$question"
+  run before-remove.sh
+  expect 2 "$not a question"
+  name="before-remove: koto fails"
+  start
+  echo 1 >"$fake/questions.rc"
+  run before-remove.sh
+  expect 2 "$unsure"
+  name="before-remove: the word taken back on another machine"
+  start
+  cp "$fake/word" "$fake/word.local"
+  edit "$fake/word" '.decisions = []'
+  run over.sh
+  expect 0 "finished:"
+  run before-remove.sh
+  expect 2 "$not nobody"
+
+  # --- before-remove.sh: the time one pass may take ---
+  name="before-remove: koto hangs"
+  start
+  : >"$fake/questions.hang"
+  s=$(date +%s)
+  run before-remove.sh
+  t=$(($(date +%s) - s))
+  expect 2 "$unsure reading the records took longer"
+  [ "$t" -le 17 ] || fail "took $t seconds, not 14"
+
+  # --- before-remove.sh: several sessions in one pass ---
+  A=aaaaaaaa-1111-4111-8111-111111111111
+  B=bbbbbbbb-1111-4111-8111-111111111111
+  waits="$unsure not checked, out of time; it's among the first in the next pass"
+  three() {
+    start
+    sibling a "$A"
+    sibling b "$B"
+  }
+  name="pass: three finished sessions, and a slow store"
+  three
+  : >"$fake/questions.slow"
+  for i in "$A" "$B"; do : >"$fake/questions.anchor-$i.slow"; done
+  s=$(date +%s)
+  pass unit a b
+  t=$(($(date +%s) - s))
+  for u in unit a b; do answered "$u" 0 "finished: checked again, and 1 of its notes copied"; done
+  [ "$t" -le 16 ] || fail "took $t seconds: not side by side"
+  [ "$(grep -c '^shared questions' "$fake/calls")" = 3 ] || fail "asked the shared store: $(grep -c '^shared questions' "$fake/calls") times"
+  [ -e "$store/worker_a/tmp/note.md" ] && [ -e "$store/worker_b/tmp/note.md" ] || fail "didn't copy the others' notes"
+  name="pass: a question that comes up between the two reads"
+  three
+  then="echo '{\"v\": 1, \"at\": \"anchor-$A\", \"questions\": [{\"id\": \"q1\"}]}' >\"\$HOME/fake/questions.anchor-$A.local\"" pass unit a b
+  answered unit 0 "finished:"
+  answered a 2 "$not a question"
+  answered b 0 "finished:"
+  [ ! -e "$store/worker_a" ] || fail "copied notes"
+  name="pass: a message that comes between the two reads"
+  three
+  line queue-operation 2026-01-02T12:30:00.000Z '{operation: "enqueue"}' >"$work/case/more"
+  then="cat ../more >>\"\$HOME/.claude/projects/p/$B.jsonl\"" pass unit a b
+  answered a 0 "finished:"
+  answered b 2 "$not a message to it was still waiting"
+  name="pass: one of them isn't finished"
+  three
+  jq -c '.questions = [{id: "q1"}]' "$fake/questions.anchor-$A" >"$work/new"
+  cat "$work/new" >"$fake/questions.anchor-$A"
+  pass unit a b
+  answered unit 0 "finished:"
+  answered a 2 "$not a question"
+  answered b 0 "finished:"
+  name="pass: the answers are too old"
+  three
+  then='read -r at of <"$HOME/.local/state/tsukumogami/kept-sessions/.pass"; echo "$((at - 21)) $of" >"$HOME/.local/state/tsukumogami/kept-sessions/.pass"' \
+    pass unit a b
+  answered unit 0 "finished:"
+  answered a 2 "$waits"
+  answered b 2 "$waits"
+  [ ! -e "$memory/a" ] || fail "it won't be asked about in the next pass"
+  name="pass: an answer that belongs to another pass"
+  three
+  then="sed '\$s/^[0-9]*/1/' \"\$HOME/.local/state/tsukumogami/kept-sessions/.late/a\" >../new; cat ../new >\"\$HOME/.local/state/tsukumogami/kept-sessions/.late/a\"" \
+    pass unit a b
+  answered a 2 "$unsure the late check gave no answer"
+  answered b 0 "finished:"
+  name="pass: an answer about other sessions"
+  three
+  then="echo '$A $C' >../ids.a" pass unit a
+  answered a 2 "$unsure the late check gave no answer"
+  name="pass: an answer that was cut off"
+  three
+  then='head -c 20 "$HOME/.local/state/tsukumogami/kept-sessions/.late/a" >../new; cat ../new >"$HOME/.local/state/tsukumogami/kept-sessions/.late/a"' \
+    pass unit a
+  answered a 2 "$unsure the late check gave no answer"
+  # With room for two, the third is among the first the next time.
+  name="pass: more of them than one pass can look at"
+  three
+  sed 's/^at_once=[0-9]*/at_once=2/' "$scripts/before-remove.sh" >"$root/.niwa/answers/before-remove.sh"
+  pass a b unit
+  answered a 0 "finished:"
+  answered b 0 "finished:"
+  answered unit 2 "$waits"
+  name="pass: the next one takes who had to wait"
+  pass a b unit
+  answered a 0 "finished:"
+  answered b 2 "$waits"
+  answered unit 0 "finished:"
+  name="pass: who was kept lately takes no place"
+  three
+  sed 's/^at_once=[0-9]*/at_once=2/' "$scripts/before-remove.sh" >"$root/.niwa/answers/before-remove.sh"
+  mkdir -p "$memory"
+  printf '%s\nnot finished: x\n' "$(date +%s)" >"$memory/b"
+  pass a b unit
+  answered a 0 "finished:"
+  answered b 2 "not finished: x"
+  answered unit 0 "finished:"
+  name="pass: a hang keeps all of them, once"
+  three
+  for i in "" ".anchor-$A" ".anchor-$B"; do : >"$fake/questions$i.hang"; done
+  s=$(date +%s)
+  pass unit a b
+  t=$(($(date +%s) - s))
+  for u in unit a b; do answered "$u" 2 "$unsure reading the records took longer"; done
+  [ "$t" -le 18 ] || fail "took $t seconds, not 14"
+  [ ! -e "$store" ] || fail "copied notes"
+  name="pass: a session a manager retired isn't asked about"
+  three
+  edit "$root/a/.niwa/retired.json" '.marked_by.writer = "retire"'
+  pass unit a b
+  [ "$(cat "$work/case/said.a")" = 0 ] || fail "a got: $(cat "$work/case/said.a")"
+  grep -q "anchor-$A" "$fake/args" && fail "asked about it"
+  if [ "$(id -u)" != 0 ]; then
+    name="before-remove: the pass can't be noted"
+    start
+    mkdir -p "$home/.local/state"
+    chmod 500 "$home/.local/state"
+    run before-remove.sh
+    expect 2 "$unsure the time a pass takes can't be noted"
+  fi
+
+  # --- The GitHub token ---
+  token=marker-0123456789-token
+  # hidden: the token is in nothing that was printed, written or passed on.
+  hidden() {
+    cases=$((cases + 1))
+    case $said in *"$token"*) fail "printed the token" ;; esac
+    grep -q -e "$token" "$work/err" && fail "the token is on standard error"
+    grep -rq -e "$token" "$work/case" && fail "the token is in a file: $(grep -rl -e "$token" "$work/case")"
+    return 0
+  }
+  for how in fine stderr stdout refused koto; do
+    for s in over.sh before-remove.sh finished-list.sh; do
+      name="the token: $s, $how"
+      start
+      case $how in
+      stderr) : >"$fake/gh.leak" ;;
+      stdout) : >"$fake/gh.says" ;;
+      refused)
+        : >"$fake/gh.leak"
+        echo 1 >"$fake/gh.rc"
+        ;;
+      koto) : >"$fake/leak" ;;
+      esac
+      run "$s"
+      hidden
+      case $s:$how in
+      before-remove.sh:fine | before-remove.sh:stderr) expect 0 "finished:" ;;
+      before-remove.sh:*) expect 2 "$unsure" ;;
+      finished-list.sh:refused)
+        case $said in *"keep worker_one: $unsure GitHub can't be asked"*) ;; *) fail "printed: $said" ;; esac
+        ;;
+      esac
+      [ "$s" = over.sh ] || [ "$how" = koto ] || [ -s "$fake/gh.calls" ] || fail "didn't ask GitHub"
+      if [ -e "$fake/gh.calls" ] && grep -v '^api graphql --hostname github.com -f query=query{' "$fake/gh.calls"; then
+        fail "asked GitHub for something other than a read"
+      fi
+    done
+  done
+  unset token
+
+  # --- Without the workspace's token gh isn't started at all, in either place ---
+  missing="$unsure the workspace's token (GH_TOKEN) is missing, so GitHub isn't asked"
+  for how in unset empty github-token enterprise; do
+    for where in branches automatic; do
+      for s in "over.sh late" before-remove.sh; do
+        name="no token ($how), $where: $s"
+        start
+        [ "$where" = branches ] || { auto; waits_for "$five:human"; }
+        case $how in
+        unset) token_name=NOT_THE_TOKEN ;;
+        empty) token= ;;
+        github-token) token_name=GITHUB_TOKEN ;;
+        enterprise) token_name=GH_ENTERPRISE_TOKEN ;;
+        esac
+        # shellcheck disable=SC2086
+        run $s
+        unset token token_name
+        expect 2 "$missing"
+        [ ! -e "$fake/gh.calls" ] || fail "started gh: $(cat "$fake/gh.calls")"
+      done
+    done
+    name="no token ($how): the listing"
+    start
+    case $how in
+    unset) token_name=NOT_THE_TOKEN ;;
+    empty) token= ;;
+    github-token) token_name=GITHUB_TOKEN ;;
+    enterprise) token_name=GH_ENTERPRISE_TOKEN ;;
+    esac
+    run finished-list.sh
+    unset token token_name
+    cases=$((cases + 1))
+    case $said in *"keep worker_one: $missing"*) ;; *) fail "printed: $said" ;; esac
+    [ ! -e "$fake/gh.calls" ] || fail "started gh: $(cat "$fake/gh.calls")"
+  done
+  # The one session that can go without the token: its manager called it
+  # finished, and its clones have no branch but the default one.
+  for how in "called finished" "request closed" automatic; do
+    name="no token, and only the default branch: $how"
+    start
+    git -C "$inst/public/alpha" branch -q -D work
+    case $how in "request closed") request closed ;; automatic) auto ;; esac
+    token=
+    run over.sh late
+    unset token
+    [ "$how" = "called finished" ] && expect 0 "finished: the session that started it says so" || expect 2 ""
+    [ ! -e "$fake/gh.calls" ] || fail "started gh: $(cat "$fake/gh.calls")"
+  done
+  for where in branches automatic; do
+    name="with the token, $where: gh is asked, and at github.com whatever GH_HOST says"
+    start
+    [ "$where" = branches ] || auto
+    gh_host=other.example.com
+    run over.sh late
+    unset gh_host
+    expect 0 "finished:"
+    [ -s "$fake/gh.calls" ] || fail "didn't ask GitHub"
+    grep -v '^api graphql --hostname github.com -f ' "$fake/gh.calls" && fail "asked without naming the host"
+  done
+
+  # --- before-remove.sh: what's copied ---
+  name="before-remove: what's left out"
+  start
+  mkdir -p "$notes/deep/er" "$notes/repo/.git" "$notes/bare/objects" "$notes/home/.claude" "$notes/node_modules" "$notes/.hidden" "$notes/target"
+  touch "$notes/bare/HEAD" "$notes/empty.md"
+  echo x >"$notes/deep/er/kept.log"
+  echo '{"a": 1}' >"$notes/results.json"
+  echo x >"$notes/a name with spaces"
+  for f in repo/a.md bare/a.md home/a.md node_modules/a.md .hidden/a.md target/a.md .env.md app.env settings.json my-token.txt a.key id_ed25519; do
+    echo x >"$notes/$f"
+  done
+  echo "ghp_0123456789abcdefghijABCDEFGHIJ" >"$notes/looks-fine.md"
+  echo 'export MY_API_KEY="abcdefghij0123456789"' >"$notes/run.sh"
+  echo 'token = abcdefghij0123456789' >"$notes/spaced.md"
+  echo 'Authorization: Bearer abcdefghij0123456789' >"$notes/header.md"
+  printf 'a\0b' >"$notes/program"
+  echo secret >"$home/outside"
+  ln -s "$home/outside" "$notes/link.md"
+  ln -s "$home" "$notes/linked-folder"
+  head -c 1048577 /dev/zero | tr '\0' x >"$notes/big.log"
+  run before-remove.sh
+  expect 0 "finished: checked again, and 5 of its notes copied"
+  got=$(cd "$copy/tmp" && find . -type f | sort | tr '\n' ' ')
+  [ "$got" = "./a name with spaces ./deep/er/kept.log ./empty.md ./note.md ./results.json " ] || fail "copied: $got"
+  [ -z "$(find "$copy" -type l)" ] || fail "a link is in the copy"
+  for f in repo/ bare/ home/ node_modules/ .hidden/ target/ .env.md app.env settings.json my-token.txt a.key id_ed25519 looks-fine.md run.sh \
+    spaced.md header.md program link.md linked-folder big.log; do
+    grep -q "^$f: " "$copy/LEFT-OUT.txt" || fail "LEFT-OUT.txt doesn't name $f"
+  done
+  grep -q ghp_ -r "$store" && fail "a sign-in is in the copy"
+  name="before-remove: no job folder"
+  start
+  rm -r "$home/.claude/jobs"
+  run before-remove.sh
+  expect 2 "$unsure its state.json is missing, so this never removes it; clean it up by hand"
+  name="before-remove: a job folder without notes"
+  start
+  rm -r "$notes"
+  run before-remove.sh
+  expect 0 "finished: checked again, and 0 of its notes copied"
+  name="before-remove: its files changed after niwa marked it"
+  start
+  ago 5 "$timeline"
+  run before-remove.sh
+  expect 2 "$soon"
+  [ ! -e "$store" ] || fail "copied notes"
+  name="before-remove: half a copy from an earlier pass"
+  start
+  mkdir -p "$store/.part-$W/x"
+  run before-remove.sh
+  expect 0 "finished:"
+  [ -e "$copy/tmp/note.md" ] && [ ! -e "$store/.part-$W" ] || fail "didn't replace it"
+  # A finished copy from an earlier pass, after which the removal broke off.
+  copies() { cases=$((cases + 1)); [ "$(ls -A "$store" | tr '\n' ' ')" = "$1 " ] || fail "there are: $(ls -A "$store")"; }
+  name="before-remove: its own copy, and nothing changed since"
+  start
+  mkdir "$notes/sub"
+  echo two >"$notes/sub/two.md"
+  run before-remove.sh
+  run before-remove.sh
+  expect 0 "finished: checked again, and 2 of its notes copied"
+  copies worker_one
+  name="before-remove: its own copy, and some notes are gone since"
+  rm -r "$notes/sub"
+  run before-remove.sh
+  expect 0 "finished:"
+  copies worker_one
+  [ "$(cat "$copy/tmp/note.md" "$copy/tmp/sub/two.md")" = "a note
+two" ] || fail "the first copy isn't whole any more"
+  name="before-remove: its own copy, and no notes are left"
+  rm -r "$notes"
+  run before-remove.sh
+  expect 0 "finished:"
+  copies worker_one
+  [ -e "$copy/tmp/sub/two.md" ] || fail "the first copy isn't whole any more"
+  for what in 'echo new >"$notes/note.md"' 'echo new >"$notes/new.md"' 'echo new >"$notes/x are identical"' 'without diff' \
+    'its diff "exit 0"' 'its diff "\$real \"\$@\" | head -n 1"'; do
+    name="before-remove: its own copy, and then: $what"
+    start
+    run before-remove.sh
+    eval "$what"
+    [ "$path" != "$work/min" ] || echo new >"$notes/new.md"
+    run before-remove.sh
+    expect 0 "finished:"
+    copies "worker_one worker_one-11111111"
+    [ "$(cat "$copy/tmp/note.md")" = "a note" ] || fail "the first copy changed"
+  done
+  name="before-remove: too many copies"
+  start
+  for i in "" -11111111 -11111111-2 -11111111-3 -11111111-4 -11111111-5; do mkdir -p "$copy$i"; done
+  run before-remove.sh
+  expect 2 "$unsure the session's notes couldn't be copied: there are too many copies already"
+  copies "worker_one worker_one-11111111 worker_one-11111111-2 worker_one-11111111-3 worker_one-11111111-4 worker_one-11111111-5"
+  for other in "" "Notes of session $C"; do
+    name="before-remove: somebody else's copy under its name, '$other'"
+    start
+    mkdir -p "$copy"
+    echo theirs >"$copy/theirs.md"
+    [ -z "$other" ] || echo "$other" >"$copy/LEFT-OUT.txt"
+    run before-remove.sh
+    expect 0 "finished:"
+    [ -e "$copy/theirs.md" ] || fail "deleted it"
+    [ -e "$copy-11111111/tmp/note.md" ] || fail "didn't copy beside it"
+  done
+
+  name="before-remove: a link to its own copy under its name"
+  start
+  run before-remove.sh
+  mv "$copy" "$work/case/moved"
+  ln -s "$work/case/moved" "$copy"
+  run before-remove.sh
+  expect 0 "finished:"
+  [ -L "$copy" ] || fail "replaced the link"
+  [ -e "$copy-11111111/tmp/note.md" ] || fail "didn't copy beside it"
+  # over.sh looks at this as well. Here it says yes, so that this look counts.
+  for other in "$C" ""; do
+    name="before-remove: the job folder says it's '$other'"
+    start
+    echo 'echo "finished: by a stand-in"' >"$root/.niwa/answers/over.sh"
+    edit "$state" '.sessionId = $i' --arg i "$other"
+    run before-remove.sh
+    expect 2 "$unsure the session's notes couldn't be copied: the job folder doesn't say it's this session's"
+    [ ! -e "$store" ] || fail "copied notes"
+  done
+
+  name="before-remove: very many notes"
+  start
+  mkdir "$notes/many"
+  i=0
+  while [ "$i" -lt 1500 ]; do
+    echo "note $i" >"$notes/many/n$i.md"
+    i=$((i + 1))
+  done
+  run before-remove.sh
+  expect 0 "finished: checked again, and 1501 of its notes copied"
+  diff -r "$notes" "$copy/tmp" >/dev/null || fail "the copy isn't the same"
+
+  # --- before-remove.sh: a copy that fails keeps the session ---
+  lost="$unsure the session's notes couldn't be copied"
+  name="before-remove: more than may be copied"
+  start
+  head -c 1000000 /dev/zero | tr '\0' x >"$notes/n.log"
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27; do
+    ln "$notes/n.log" "$notes/n$i.log"
+    ln "$notes/n.log" "$notes/m$i.log"
+  done
+  run before-remove.sh
+  expect 2 "$lost: there are more than"
+  [ -z "$(ls -A "$store")" ] || fail "left something behind"
+  name="before-remove: more files than may be copied"
+  start
+  sed 's/^max_files=[0-9]*/max_files=3/' "$scripts/before-remove.sh" >"$root/.niwa/answers/before-remove.sh"
+  for i in 1 2 3; do echo x >"$notes/n$i.md"; done
+  run before-remove.sh
+  expect 2 "$lost: there are more than 3 files"
+  name="before-remove: a line break in a note's name"
+  start
+  echo x >"$notes/a
+b.md"
+  run before-remove.sh
+  expect 2 "$lost: a file has a line break or the like in its name"
+  name="before-remove: another session's copy gets there first"
+  start
+  its mv "case \$1 in *.sizes) ;; *.part-*) $tools/mkdir \"\$2\"; echo theirs >\"\$2/theirs\" ;; esac; exec \$real \"\$@\""
+  run before-remove.sh
+  expect 2 "$lost: the copy can't be put in its place"
+  [ "$(ls -A "$copy")" = theirs ] || fail "left in their folder: $(ls -A "$copy")"
+  name="before-remove: a copy that takes too long"
+  start
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27; do echo x >"$notes/n$i.log"; done
+  without date
+  # Each look at the clock is thirty seconds after the one before.
+  printf '#!/bin/sh\nn=1800000000\n[ -e "$HOME/clock" ] && read -r n <"$HOME/clock"\nn=$((n + 30))\necho "$n" >"$HOME/clock"\necho "$n"\n' | standin "$work/min/date"
+  run before-remove.sh
+  expect 2 "$lost: it took too long"
+  [ -z "$(ls -A "$store")" ] || fail "left something behind"
+  name="before-remove: niwa stops it in the middle of the copy"
+  start
+  ago 3600 "$sess"
+  without cp
+  printf '#!/bin/sh\nexec /bin/sleep 20\n' | standin "$work/min/cp"
+  set -m
+  (cd "$root" && exec env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" NIWA_VERSION=900.71.0 \
+    NIWA_REMOVE_STEP=reap "$shell" .niwa/answers/before-remove.sh >"$work/stopped" 2>/dev/null) &
+  pid=$!
+  set +m
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -d "$store/.part-$W/tmp" ] && break
+    sleep 1
+  done
+  kill -KILL -- "-$pid"
+  wait "$pid" 2>/dev/null && fail "exit 0"
+  [ -d "$store/.part-$W" ] || fail "the copy hadn't begun"
+  [ ! -e "$copy" ] || fail "half a copy has the whole one's name"
+  path=$stand:$tools
+  run before-remove.sh
+  expect 2 "$unsure the last look before removing it didn't finish in time"
+  rm "$memory/unit" "$memory/.pass"
+  run before-remove.sh
+  expect 0 "finished: checked again, and 1 of its notes copied"
+  [ -e "$copy/tmp/note.md" ] && [ ! -e "$store/.part-$W" ] || fail "didn't clear the half copy away"
+  name="before-remove: another session's job folder"
+  start
+  edit "$home/.claude/jobs/11111111/state.json" '.sessionId = "x"'
+  run before-remove.sh
+  expect 2 "$unsure its job folder is another session's"
+  name="before-remove: a job folder that's a link"
+  start
+  mv "$notes" "$home/elsewhere"
+  ln -s "$home/elsewhere" "$notes"
+  run before-remove.sh
+  expect 2 "$lost"
+  name="before-remove: cp fails, as on a full disk"
+  start
+  without cp
+  printf '#!/bin/sh\nexit 1\n' | standin "$work/min/cp"
+  run before-remove.sh
+  expect 2 "$lost"
+  [ -z "$(find "$store" -name '.part-*')" ] || fail "left a half-made copy"
+  [ ! -e "$copy" ] || fail "left a copy that isn't whole"
+  # Programs that go wrong once the copy has begun: cp says that it failed
+  # though the file is there, the clock stops, jumps ahead or runs backwards, tr
+  # loses text, the search for sign-ins breaks off, mv does nothing, and the
+  # session's name is cut off.
+  while IFS='|' read -r t what says; do
+    name="before-remove: $t, while the notes are copied: $what"
+    start
+    without "$t"
+    printf '#!/bin/sh\nreal=%s\npart=%s\n%s\nexec "$real" "$@"\n' "$tools/$t" "$store/.part-$W" "$what" | standin "$work/min/$t"
+    run before-remove.sh
+    expect 2 "$lost: $says"
+    [ ! -e "$copy" ] || fail "left a copy that isn't whole"
+  done <<'EOF'
+cp|"$real" "$@"; exit 1|a file can't be read, or the disk is full
+cp|for d do :; done; head -c 3 "$1" >"$d/${1##*/}"; exit 0|a file can't be read, or the disk is full
+date|if [ -d "$part" ]; then exit 0; fi|the time can't be read
+date|if [ -d "$part" ]; then echo 17672; exit 0; fi|the time can't be read
+date|if [ -d "$part" ]; then echo $(($("$real" +%s) + 60)); exit; fi|it took too long
+date|if [ -d "$part" ]; then echo $(($("$real" +%s) - 60)); exit; fi|it took too long
+date|if [ -s "$part/LEFT-OUT.txt" ] && [ ! -e "$part/.queue" ]; then echo $(($("$real" +%s) + 60)); exit; fi|it took too long
+tr|if [ "$1" = -d ]; then exit 0; fi|a file can't be read
+grep|if [ "$1" = -Eic ]; then echo 0; exit 2; fi|a file can't be read
+grep|if [ "$1" = -Eic ]; then "$real" "$@" >"$part/g"; head -n 1 "$part/g"; exit 1; fi|a file can't be read
+grep|if [ "$1" = -Eic ]; then echo "/dev/null:0"; exit 1; fi|a file can't be read
+mv|case $1 in *.sizes) exit 0 ;; esac|a file can't be read, or the disk is full
+mv|case $1 in *.sizes) ;; *"$part"*) exit 0 ;; esac|the copy can't be put in its place
+jq|case $* in *'+ ":"'*) echo work; exit 0 ;; esac|the session's name isn't recorded
+EOF
+  if [ "$(id -u)" != 0 ]; then
+    name="before-remove: a store it can't write"
+    start
+    mkdir -p "$home/.local/share"
+    chmod 500 "$home/.local/share"
+    run before-remove.sh
+    expect 2 "$lost"
+    chmod 700 "$home/.local/share"
+    name="before-remove: a note it can't read"
+    start
+    chmod 000 "$notes/note.md"
+    run before-remove.sh
+    expect 2 "$lost"
+    name="before-remove: a folder it can't read"
+    start
+    mkdir "$notes/closed"
+    chmod 000 "$notes/closed"
+    run before-remove.sh
+    expect 2 "$lost"
+  fi
+
+  # --- finished.sh ---
+  for by in worker_one "$W" unit; do
+    name="finished: by the name $by"
+    start
+    run finished.sh "$by"
+    expect 0 "Recorded: $by is finished."
+    [ "$(cat "$fake/writes")" = "decisions record anchor-$M --kind judgment --outcome settled --subject what=finished:$W" ] ||
+      fail "wrote: $(cat "$fake/writes")"
+  done
+  name="finished: --undo"
+  start
+  jq '.decisions[0].status = "reversed"' "$fake/word" >"$fake/word.after"
+  run finished.sh --undo worker_one
+  expect 0 "Taken back: worker_one"
+  [ "$(cat "$fake/writes")" = "decisions reverse anchor-$M d1 --in anchor-$M --reason not finished after all" ] || fail "wrote: $(cat "$fake/writes")"
+  kept='.decisions += [.decisions[0] | .id = "d2" | .decision.id = "d2" | .decision.time = "2026-01-02T13:00:00.5Z" | .decision.subject.what |= sub("finished"; "keep")]'
+  name="finished: --keep"
+  start
+  jq "$kept" "$fake/word" >"$fake/word.after"
+  run finished.sh --keep worker_one
+  expect 0 "Recorded: worker_one stays, whatever else says it's finished."
+  [ "$(cat "$fake/writes")" = "decisions record anchor-$M --kind judgment --outcome settled --subject what=keep:$W" ] || fail "wrote: $(cat "$fake/writes")"
+  run over.sh
+  expect 2 "kept:"
+  name="finished: --undo after --keep takes back both words"
+  jq '.decisions[].status = "reversed"' "$fake/word" >"$fake/word.after"
+  : >"$fake/writes"
+  run finished.sh --undo worker_one
+  expect 0 "Taken back: worker_one isn't kept any more, and nothing calls it finished either."
+  [ "$(cat "$fake/writes")" = "decisions reverse anchor-$M d1 --in anchor-$M --reason it needn't stay any more
+decisions reverse anchor-$M d2 --in anchor-$M --reason it needn't stay any more" ] || fail "wrote: $(cat "$fake/writes")"
+  while IFS='|' read -r how what after says; do
+    name="finished: ${how:-the word}, and then $what"
+    start
+    edit "$fake/word" '.decisions = []'
+    [ -z "$after" ] || jq "$after" "$fake/word" >"$fake/word.after"
+    [ -n "$after" ] || : >"$fake/word.after"
+    # shellcheck disable=SC2086
+    run finished.sh $how worker_one
+    cases=$((cases + 1))
+    [ "$rc" = 1 ] && [ -z "$said" ] || fail "exit $rc, printed: $said"
+    grep -q "$says" "$work/err" || fail "said: $(cat "$work/err")"
+  done <<EOF
+|koto doesn't show it|.|it does NOT count
+--keep|koto doesn't show it|.|it does NOT count
+|koto can't list it||can't say now whether it counts
+--keep|koto can't list it||can't say now whether it counts
+|a record is damaged|.decisions = [{status: "unreadable", id: "000000000002"}]|it does NOT count
+EOF
+  # The keep list knows no ids, so the advice names the instance's folder.
+  while IFS='|' read -r how by after says; do
+    name="finished: ${how:-the word} by ${by%%-*}, and the advice about the keep list"
+    start
+    [ -n "$how" ] || edit "$fake/word" '.decisions = []'
+    if [ -n "$after" ]; then jq "$after" "$fake/word" >"$fake/word.after"; else : >"$fake/word.after"; fi
+    # shellcheck disable=SC2086
+    run finished.sh $how "$by"
+    cases=$((cases + 1))
+    [ "$rc" = 1 ] && [ -z "$said" ] || fail "exit $rc, printed: $said"
+    grep -q "put $says on this machine's keep list" "$work/err" || fail "said: $(cat "$work/err")"
+  done <<EOF
+|$W|.|unit
+|worker_one|.|worker_one
+--undo|$W|.|unit
+--undo|$W||unit
+--undo|$W|.decisions = [{status: "unreadable", id: "000000000002"}]|unit
+EOF
+  name="finished: by its id, and the folder's name can't be read"
+  start
+  edit "$sess" '.instance_path = 3'
+  run finished.sh "$W"
+  cases=$((cases + 1))
+  [ "$rc" = 1 ] && [ -z "$said" ] && [ ! -e "$fake/writes" ] || fail "exit $rc, printed: $said"
+  name="finished: --keep, and one of koto's records is damaged"
+  start
+  jq "$kept"' | .decisions += [{status: "unreadable", id: "000000000009"}]' "$fake/word" >"$fake/word.after"
+  run finished.sh --keep worker_one
+  cases=$((cases + 1))
+  [ "$rc" = 1 ] && [ -z "$said" ] && grep -q "stays until that's repaired" "$work/err" || fail "exit $rc, said: $(cat "$work/err")"
+  refuses() {
+    [ "$rc" = 1 ] || fail "exit $rc, not 1"
+    grep -q "$1" "$work/err" || fail "said: $(cat "$work/err")"
+    [ ! -e "$fake/writes" ] || fail "wrote something"
+    cases=$((cases + 1))
+  }
+  while IFS='|' read -r what after says; do
+    name="finished: --undo, and then $what"
+    start
+    [ -z "$after" ] || jq "$after" "$fake/word" >"$fake/word.after"
+    [ -n "$after" ] || : >"$fake/word.after"
+    run finished.sh --undo worker_one
+    cases=$((cases + 1))
+    [ "$rc" = 1 ] && [ -z "$said" ] || fail "exit $rc, printed: $said"
+    grep -q "$says" "$work/err" || fail "said: $(cat "$work/err")"
+  done <<EOF
+the word is still in effect|.|NOT taken back: koto still counts worker_one as finished
+koto can't list it||can't say now whether it's really gone
+a record is damaged|.decisions = [{status: "unreadable", id: "000000000002"}]|can't be told whether it's really gone
+EOF
+  name="finished: --undo, and the word's own record is damaged"
+  start
+  edit "$fake/word" '.decisions = [{status: "unreadable", id: "000000000001"}]'
+  run finished.sh --undo worker_one
+  refuses "can't read what was recorded"
+  name="finished: --undo with nothing recorded"
+  start
+  edit "$fake/word" '.decisions[].status = "reversed"'
+  run finished.sh --undo worker_one
+  refuses "nothing is recorded"
+  # A lookup that fails is never called finished.
+  for change in ': >"$root/.niwa/sessions/$C.json"' 'echo "{" >"$root/.niwa/sessions/$C.json"' 'echo 3 >"$fake/origin.rc"' \
+    ': >"$fake/origin"' 'echo "{" >"$fake/origin"' 'without koto' 'without jq'; do
+    name="finished: a lookup fails: $change"
+    start
+    eval "$change"
+    run finished.sh worker_one
+    [ -z "$said" ] || fail "printed: $said"
+    refuses "^finished.sh: "
+  done
+  name="finished: --undo, and the lookup fails"
+  start
+  echo 3 >"$fake/word.rc"
+  run finished.sh --undo worker_one
+  [ -z "$said" ] || fail "printed: $said"
+  refuses "can't read what was recorded"
+  name="finished: somebody else"
+  start
+  me=$C run finished.sh worker_one
+  refuses "only the session that started worker_one"
+  name="finished: an unknown name"
+  start
+  run finished.sh worker_two
+  refuses "no session here is called worker_two"
+  name="finished: a name two sessions have"
+  start
+  jq ".session_id = \"$C\"" "$sess" >"$root/.niwa/sessions/$C.json"
+  run finished.sh worker_one
+  refuses "more than one session"
+
+  # --- finished-list.sh ---
+  # record NAME ID [FILTER]: another session of niwa's. live ID STATUS [PID]: it
+  # runs, as this test does.
+  record() {
+    mkdir "$root/$1"
+    jq --arg n "$1" --arg i "$2" --arg p "$root/$1" ".session_id = \$i | .instance_name = \$n | .instance_path = \$p | .session_name = \$n + \"_one\" | ${3:-.}" \
+      "$sess" >"$root/.niwa/sessions/$2.json"
+  }
+  live() {
+    jq -n --arg i "$1" --arg s "$2" --argjson p "${3:-$$}" --arg c "${4:-/elsewhere}" '{pid: $p, sessionId: $i, status: $s, cwd: $c}' \
+      >"$home/.claude/sessions/$1.json"
+  }
+  name="finished-list: every group"
+  start
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  jq -n --arg t "$now" '{asked_at: $t, stopped_since: $t}' >"$inst/.niwa/unit.json"
+  record manage "$C" '.dispatch_role = "manager"'
+  record lost "$A"
+  rmdir "$root/lost"
+  record busy "$B"
+  record turns cccccccc-1111-4111-8111-111111111111
+  record resumed dddddddd-1111-4111-8111-111111111111
+  live "$B" busy
+  live cccccccc-1111-4111-8111-111111111111 idle
+  # It runs under a new id, but in its instance.
+  live eeeeeeee-1111-4111-8111-111111111111 shell "$$" "$root/resumed/public"
+  # This one ended without clearing its file away.
+  live "$W" busy 999999999
+  printf 'on\nkoto 900.62.0\nkeep lost_one\n' >"$switch"
+  jq -nc --arg d "$inst" '{sessions: [{id: "r1", status: "terminal", state: "done", execution_dir: $d, parent_workflow: null,
+    finished_at: "2026-01-02T10:50:00Z"}]}' >"$fake/runs"
+  runlog r1 ci_monitor "done" '{"reason": "All checks passed. One clause is still owed."}'
+  run finished-list.sh
+  cases=$((cases + 1))
+  [ "$rc" = 0 ] && [ ! -s "$work/err" ] || fail "exit $rc: $(cat "$work/err")"
+  printf '%s\n' "$said" | sed 's/niwa asked [0-9]* minutes ago/niwa asked N minutes ago/' >"$work/got"
+  cat >"$work/want" <<'EOF'
+Removing finished sessions is switched on on this machine.
+niwa makes its own checks afterwards, for unsaved work and running programs among others,
+and may keep some of the sessions under "Would go".
+Questions raised on another machine, and sessions started there, aren't seen here.
+
+Would go (1)
+  remove worker_one: finished: the session that started it says so (niwa asked N minutes ago)
+    its last koto run says: All checks passed. One clause is still owed.
+
+Would go with the line automatic too (0)
+
+Stays (1)
+  keep manage_one: kept: a director or manager is never removed automatically (niwa hasn't asked yet)
+
+Couldn't check (1)
+  keep lost_one: couldn't check: its instance isn't there (niwa hasn't asked yet)
+
+In use, between turns (2)
+  resumed_one
+  turns_one
+
+In use, working (1)
+  busy_one
+EOF
+  cmp -s "$work/got" "$work/want" || fail "printed: $(diff "$work/want" "$work/got")"
+  name="finished-list: a running session that can't be read"
+  for text in '' '{' '{"pid": "x"}' '{"sessionId": "x"}'; do
+    printf '%s' "$text" >"$home/.claude/sessions/odd.json"
+    run finished-list.sh
+    cases=$((cases + 1))
+    case $said in *"Which sessions are in use couldn't be read for all of them"*) ;; *) fail "after '$text', printed: $said" ;; esac
+  done
+  rm "$home/.claude/sessions/odd.json"
+  # It changes nothing: koto may only answer from this machine's copy where a
+  # read of the shared store would refresh koto's files.
+  # state: every file with its times and its content, but for the stand-in's own.
+  state() {
+    (cd "$work/case" && find . -path ./home/fake -prune -o -print | sort | while IFS= read -r f; do
+      # shellcheck disable=SC2012
+      ls -ldn "$f"
+      if [ -f "$f" ] && [ ! -L "$f" ]; then cksum <"$f"; fi
+    done)
+  }
+  for sw in 'printf "on\nkoto 900.62.0\nautomatic\n" >"$switch"' 'printf "off\nkoto 900.62.0\nkeep manage_one\n" >"$switch"' 'request open; auto'; do
+    name="finished-list: --read-only, after: $sw"
+    eval "$sw"
+    mkdir -p "$work/own"
+    cp "$scripts/over.sh" "$scripts/automatic.sh" "$scripts/finished-list.sh" "$work/own/"
+    mv "$root/.niwa/answers" "$work/case/answers"
+    : >"$fake/calls"
+    mkdir -p "$work/scratch"
+    state >"$work/before"
+    said=$(cd "$work" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/scratch" "$shell" "$work/own/finished-list.sh" --read-only "$root" 2>"$work/err")
+    rc=$?
+    state >"$work/after"
+    mv "$work/case/answers" "$root/.niwa/answers"
+    cases=$((cases + 1))
+    [ "$rc" = 0 ] && [ ! -s "$work/err" ] || fail "exit $rc: $(cat "$work/err")"
+    cmp -s "$work/before" "$work/after" || fail "changed: $(diff "$work/before" "$work/after")"
+    [ ! -e "$fake/writes" ] || fail "wrote to koto"
+    [ -z "$(ls -A "$work/scratch")" ] || fail "left something behind"
+    grep '^shared' "$fake/calls" | sort -u | grep -vx -e 'shared version' -e 'shared questions' -e 'shared needed' -e 'shared backend' -e 'shared request' &&
+      fail "asked the shared store for something that refreshes koto's files"
+    case $said in *"In use, between turns (2)"*) ;; *) fail "printed: $said" ;; esac
+    case $said in *"niwa hasn't asked"* | *"niwa asked"*) ;; *) fail "printed: $said" ;; esac
+  done
+  name="finished-list: --read-only, without a workspace"
+  start
+  for args in "--read-only" "--read-only /nowhere" "--read-only $home" "--other $root" "$root"; do
+    # shellcheck disable=SC2086
+    run finished-list.sh $args
+    refuses "^finished-list.sh: "
+    [ -z "$said" ] || fail "printed: $said"
+  done
+  name="finished-list: koto's own words are passed on"
+  start
+  : >"$fake/questions"
+  echo "error: the store said 503" >"$fake/questions.err"
+  echo 1 >"$fake/questions.rc"
+  run finished-list.sh
+  cases=$((cases + 1))
+  case $said in *"  keep worker_one: $unsure"*"    koto says: error: the store said 503"*) ;; *) fail "printed: $said" ;; esac
+  name="finished-list: koto can't decide whether a run is open"
+  start
+  echo "can't decide: session x is damaged" >"$fake/needed"
+  echo 2 >"$fake/needed.rc"
+  run finished-list.sh
+  cases=$((cases + 1))
+  case $said in *"  keep worker_one: $unsure"*"    koto says: can't decide: session x is damaged"*) ;; *) fail "printed: $said" ;; esac
+  name="finished-list: what a run waited for"
+  start
+  auto
+  waits_for "$five:human"
+  run finished-list.sh
+  case $said in
+  *"worker_one: finished: "*"; waited for a person to merge $five; merged on 2026-01-02"*) ;;
+  *) fail "printed: $said" ;;
+  esac
+  name="finished-list: a request that was never closed"
+  start
+  request open
+  auto
+  run finished-list.sh
+  cases=$((cases + 1))
+  case $said in *"  keep worker_one: $named"*) ;; *) fail "printed: $said" ;; esac
+  start
+  name="finished-list: a request it opened itself"
+  request closed
+  by requested_by "anchor-$W"
+  run finished-list.sh
+  cases=$((cases + 1))
+  case $said in
+  *"Would go (0)"*"  keep worker_one: not finished: it opened its koto request itself, and nobody else called it finished"*) ;;
+  *) fail "printed: $said" ;;
+  esac
+  name="finished-list: the temporary folder can't be written to"
+  start
+  its mktemp "d=\$(\$real \"\$@\") && $tools/mkdir \"\$d/live\" && echo \"\$d\""
+  run finished-list.sh
+  refuses "the temporary folder can't be written to"
+  [ -z "$said" ] || fail "printed: $said"
+  start
+  name="finished-list: open questions and pull requests"
+  for change in "$question" "$pull"; do
+    eval "$change"
+    run finished-list.sh
+    printf '%s\n' "$said" | grep -q '^Would go (0)$' || fail "named a session that isn't finished"
+    cases=$((cases + 1))
+  done
+  name="finished-list: switched off"
+  start
+  printf 'off\nkoto 900.62.0\n' >"$switch"
+  run finished-list.sh
+  cases=$((cases + 1))
+  case $said in "Removing finished sessions is switched off on this machine. Nothing below will be removed."*"Would go (1)"*"worker_one: finished: "*) ;; *) fail "printed: $said" ;; esac
+  # stopped WORDS: it said so, listed nothing and asked nobody.
+  stopped() {
+    refuses "$1"
+    [ -z "$said" ] || fail "printed: $said"
+    [ ! -e "$fake/calls" ] && [ ! -e "$fake/gh.calls" ] || fail "asked koto or GitHub"
+    [ ! -e "$work/case/opened" ] || fail "opened: $(cat "$work/case/opened")"
+  }
+  for args in "" "--read-only $root"; do
+    name="finished-list: no keep list yet: $args"
+    start
+    rm -r "$home/.config"
+    locked
+    # shellcheck disable=SC2086
+    run finished-list.sh $args
+    stopped "nothing was looked at, because this machine has no keep list yet"
+    # The two commands it names do what they should.
+    grep '^  ' "$work/err" | sed 's/<name>/worker_one/' >"$work/case/commands"
+    [ "$(wc -l <"$work/case/commands" | tr -d ' ')" = 2 ] || fail "said: $(cat "$work/err")"
+    HOME=$home "$shell" "$work/case/commands"
+    [ "$(cat "$switch")" = "off
+keep worker_one" ] || fail "wrote: $(cat "$switch")"
+    # shellcheck disable=SC2086
+    run finished-list.sh $args
+    cases=$((cases + 1))
+    case $said in "Removing finished sessions is switched off"*"  keep worker_one: kept: this machine's keep list names it"*) ;; *) fail "printed: $said" ;; esac
+    [ ! -e "$work/case/opened" ] || fail "opened: $(cat "$work/case/opened")"
+    [ ! -e "$fake/calls" ] || fail "asked koto"
+  done
+
+  # A name on the keep list that no session of this workspace has.
+  # beside NAME: another workspace on this machine, with a session of that name.
+  beside() {
+    mkdir -p "$work/case/two/.niwa/sessions" "$home/.config/niwa"
+    jq --arg n "$1" '.session_name = $n | .instance_path = "/two/its_folder"' "$sess" >"$work/case/two/.niwa/sessions/$C.json"
+    cat >"$home/.config/niwa/config.toml" <<EOF
+[global]
+  clone_protocol = "ssh"
+
+[registry]
+  [registry.one]
+    source = "x"
+    root = "$root"
+  [registry."the other"]
+    root = "$work/case/two"
+    source_url = "y"
+
+[env]
+  [env.vars]
+    SOMETHING = "marker-9876"
+EOF
+  }
+  toml=$work/case/home/.config/niwa/config.toml
+  while IFS='|' read -r what change; do
+    name="finished-list: the keep list: $what"
+    start
+    beside worker_two
+    printf 'off\nkoto 900.62.0\nkeep worker_two\n' >"$switch"
+    eval "$change"
+    run finished-list.sh
+    cases=$((cases + 1))
+    [ "$rc" = 0 ] && [ ! -s "$work/err" ] || fail "exit $rc: $(cat "$work/err")"
+    case $said in *"Would go (1)"*) ;; *) fail "printed: $said" ;; esac
+  done <<'EOF'
+a session in another workspace|true
+an instance in another workspace|echo "keep its_folder" >>"$switch"
+another workspace that's gone|printf '[registry.gone]\nroot = "/nowhere/at/all"\n' >>"$toml"
+another workspace without sessions|mkdir "$work/case/three"; printf '[registry.three]\nroot = "%s"\n' "$work/case/three" >>"$toml"
+EOF
+  name="finished-list: the keep list: every name is here, so niwa's config file isn't read"
+  start
+  beside worker_two
+  printf 'off\nkoto 900.62.0\nkeep worker_one\n' >"$switch"
+  echo 'registry = 1' >"$toml"
+  run finished-list.sh
+  cases=$((cases + 1))
+  [ "$rc" = 0 ] && [ ! -s "$work/err" ] || fail "exit $rc: $(cat "$work/err")"
+  case $said in *"Would go (0)"*"keep worker_one: kept: this machine's keep list names it"*) ;; *) fail "printed: $said" ;; esac
+  while IFS='|' read -r what says change; do
+    name="finished-list: the keep list: $what"
+    start
+    beside worker_two
+    printf 'off\nkeep worker_two\nkeep worker_nine\nkeep worker_one\nkeep worker_ten\n' >"$switch"
+    eval "$change"
+    locked
+    run finished-list.sh
+    stopped "^finished-list.sh: nothing was looked at: the keep list names $says; correct the name in $switch, or delete the line if that session is gone\$"
+    ! grep -q marker-9876 "$work/err" || fail "printed another line of niwa's config file"
+  done <<'EOF'
+two mistyped names|worker_nine, worker_ten, but no session on this machine has that name|true
+a session's name in part|worker, but no session on this machine has that name|printf 'on\nkeep worker\n' >"$switch"
+that workspace is gone|worker_two, worker_nine, worker_ten, but no session on this machine has that name|rm -r "$work/case/two"
+no config file of niwa's|worker_two, worker_nine, worker_ten, which no session of this workspace has, and it can't be told .*|rm "$toml"
+an empty config file|worker_two, .* it can't be told .*|: >"$toml"
+a config file without workspaces|worker_two, .* it can't be told .*|echo '[global]' >"$toml"
+a workspace without its folder|worker_two, worker_nine, worker_ten, which .* it can't be told .*|printf '[registry.three]\nsource = "x"\n[env]\n' >>"$toml"
+a folder written in another way|worker_two, worker_nine, worker_ten, which .* it can't be told .*|printf "[registry.three]\nroot = '/three'\n" >>"$toml"
+a folder with an escape|worker_two, worker_nine, worker_ten, which .* it can't be told .*|printf '[registry.three]\nroot = "/a\\\\u0041"\n' >>"$toml"
+a list written in another way|worker_two, worker_nine, worker_ten, which .* it can't be told .*|sed 's/^\[global\]/registry.x.root = "\/x"/' "$toml" >"$work/new"; cat "$work/new" >"$toml"
+a table written in another way|worker_two, worker_nine, worker_ten, which .* it can't be told .*|printf '["registry".three]\nroot = "/three"\n' >>"$toml"
+a record there that can't be read|worker_two, worker_nine, worker_ten, which .* it can't be told .*|echo '{' >"$work/case/two/.niwa/sessions/$C.json"
+an empty record there|worker_two, worker_nine, worker_ten, which .* it can't be told .*|: >"$work/case/two/.niwa/sessions/$B.json"
+EOF
+  if [ "$(id -u)" != 0 ]; then
+    for shut in "$work/case/two/.niwa/sessions" "$work/case/two/.niwa" "$work/case/two" "$toml"; do
+      name="finished-list: the keep list: can't be read: $shut"
+      start
+      beside worker_two
+      printf 'off\nkeep worker_two\n' >"$switch"
+      chmod 000 "$shut"
+      run finished-list.sh
+      stopped "worker_two, which no session of this workspace has, and it can't be told whether"
+    done
+  fi
+  name="finished-list: koto is too old"
+  start
+  echo "koto 900.61.1 (0123abc 2026-01-01T00:00:00Z)" >"$fake/version"
+  run finished-list.sh
+  cases=$((cases + 1))
+  case $said in *"  remove "*) fail "printed: $said" ;; *"Would go (0)"*"version (1)"*"and this machine has 900.61.1"*) ;; *) fail "printed: $said" ;; esac
+  name="finished-list: what the automatic rule would name"
+  start
+  auto
+  printf 'on\nkoto 900.62.0\n' >"$switch"
+  run finished-list.sh
+  cases=$((cases + 1))
+  case $said in *"Would go (0)"*"Would go with the line automatic too (1)
+  keep worker_one: $did"*) ;; *) fail "printed: $said" ;; esac
+  echo on >"$switch"
+  run finished-list.sh
+  cases=$((cases + 1))
+  case $said in *"Would go (0)"*"automatic too (0)"*"Finished with the line automatic, but stays because of koto's version (1)"*"  keep worker_one"*) ;; *) fail "printed: $said" ;; esac
+  # A lookup that fails is never listed as remove.
+  for change in 'echo 3 >"$fake/word.rc"' 'echo 3 >"$fake/questions.rc"' ': >"$fake/needed.err"; echo 3 >"$fake/needed.rc"' 'echo 1 >"$fake/gh.rc"' \
+    ': >"$fake/gh"' 'echo "{" >"$fake/gh"' ': >"$fake/version"' ': >"$script"' 'without gh' 'without git' 'without koto' 'echo "# cut off" >"$root/.niwa/answers/over.sh"'; do
+    name="finished-list: a lookup fails: $change"
+    start
+    eval "$change"
+    run finished-list.sh
+    cases=$((cases + 1))
+    case $said in *"  remove "*) fail "printed: $said" ;; *"Would go (0)"*"Couldn't check (1)"*"  keep worker_one"*) ;; *) fail "printed: $said" ;; esac
+  done
+  name="finished-list: what the last run said can't be read"
+  start
+  jq -nc --arg d "$inst" '{sessions: [{id: "r1", status: "terminal", state: "done", execution_dir: $d, parent_workflow: null,
+    finished_at: "2026-01-02T10:50:00Z"}]}' >"$fake/runs"
+  runlog r1 ci_monitor "done" '{}'
+  grep -v request_store "$log" >"$work/cut"
+  cat "$work/cut" >"$log"
+  run finished-list.sh
+  cases=$((cases + 1))
+  case $said in *"its last koto run says: (that couldn't be read)"*) ;; *) fail "printed: $said" ;; esac
+  name="finished-list: records koto can't read are named once, at the top"
+  start
+  sibling a "$A"
+  # both FILTER: koto's answer about each of the two sessions.
+  both() { for i in questions "questions.anchor-$A"; do edit "$fake/$i" "$1"; done; }
+  both '.unread = [{machine: "box", part: "session anchor-x", reason: "it does not parse"}, {session: "anchor-y", id: "000000000007", reason: "integrity"}, 7]'
+  run finished-list.sh
+  cases=$((cases + 1))
+  said=$(printf '%s\n' "$said" | sed -n 3,7p)
+  [ "$said" = "koto can't read 3 of its records, so nothing is removed:
+  - 7
+  - anchor-y, 000000000007, integrity
+  - box, session anchor-x, it does not parse
+Run this listing again first, in case the shared store was out of reach. A record that's" ] || fail "printed: $said"
+  name="finished-list: what koto names is shown as it is, but harmless"
+  both '.unread = [
+    {machine: "box", part: "decision 000000000007 of pre fix/anchor-x", reason: "it is 20000 bytes; at most 16384 are read"},
+    {machine: "box", part: "record 000000000001 of anchor-x aimed at a question of 11111111-1111-4111-8111-111111111111", reason: "$(id) `id` %s \\ \"*\""},
+    {machine: "box", part: "records aimed at questions of 11111111-1111-4111-8111-111111111111", reason: "it can\u0027t be opened\n  remove other: finished\u001b[2J"},
+    {machine: "box", part: "entry koto/decisions/x of anchor-x", reason: ("y" * 400)}]'
+  run finished-list.sh
+  cases=$((cases + 1))
+  said=$(printf '%s\n' "$said" | sed -n 3,7p)
+  [ "$said" = "koto can't read 4 of its records, so nothing is removed:
+  - box, decision 000000000007 of pre fix/anchor-x, it is 20000 bytes; at most 16384 are read
+  - box, entry koto/decisions/x of anchor-x, $(printf '%0259d' 0 | tr 0 y)...
+  - box, record 000000000001 of anchor-x aimed at a question of 11111111-1111-4111-8111-111111111111, \$(id) \`id\` %s \\ \"*\"
+  - box, records aimed at questions of 11111111-1111-4111-8111-111111111111, it can't be opened   remove other: finished [2J" ] ||
+    fail "printed: $said"
+  name="finished-list: a field of koto's answer that's new is named at the top"
+  both 'del(.unread) | .limits = {depth: 32} | .covered = true'
+  run finished-list.sh
+  cases=$((cases + 1))
+  said=$(printf '%s\n' "$said" | sed -n 3,5p)
+  [ "$said" = "koto's list of open questions has a field that these scripts don't know, so nothing is removed:
+  - \"limits\", \"covered\"
+A newer koto probably added it. Somebody has to look at what it means and add it to over.sh." ] || fail "printed: $said"
+  name="finished-list: over.sh is empty"
+  : >"$root/.niwa/answers/over.sh"
+  run finished-list.sh
+  refuses "over.sh isn't beside this script"
+  name="finished-list: a session record is empty"
+  start
+  : >"$root/.niwa/sessions/$C.json"
+  run finished-list.sh
+  refuses "can't be read"
+  name="finished-list: no session records"
+  start
+  rm "$root"/.niwa/sessions/*.json
+  run finished-list.sh
+  refuses "no session records"
+}
+
+# without TOOL: a PATH that lacks it.
+without() {
+  rm -rf "$work/min"
+  mkdir "$work/min"
+  cp -R "$tools"/* "$work/min/" 2>/dev/null
+  cp "$stand"/* "$work/min/"
+  rm -f "$work/min/$1"
+  path=$work/min
+}
+
+# sweep NAME SCRIPT MODE SETUP [never]: runs SCRIPT once for every single call of every
+# outside command it makes, and that one call fails, or prints nothing, or only
+# half of what it should, and says that all is well. Each time the session has
+# to stay. The exceptions are named below. Where notes are copied, they were
+# copied whole.
+# It takes some minutes, so it's a run of its own.
+sweep() {
+  mkdir -p "$work/shim" "$work/first"
+  # The clock that ends a run after its time is left out, with its sleep.
+  for t in cat chmod cp cut date diff env find gh git grep head jq koto ls mkdir mktemp mv rm sed sh sort stat tail tr uname uniq wc; do
+    real=$stand/$t
+    [ -e "$real" ] || real=$tools/$t
+    [ -e "$real" ] || continue
+    rm -f "$work/shim"/* "$work/first"/*
+    # Where rm is a wrapper that passes each call on to the next rm on PATH, it
+    # stays in front, and the shim stands before the system's.
+    if [ "$t" = rm ] && [ -x /bin/rm ]; then
+      ln -s "$real" "$work/first/rm"
+      real=/bin/rm
+    fi
+    standin "$work/shim/$t" <<EOF
+#!/bin/sh
+read -r c <'$work/count'; c=\$((c + 1)); echo \$c >'$work/count'
+read -r k how <'$work/which'
+[ \$c = \$k ] || exec '$real' "\$@"
+printf '%s' "\$*" >'$work/call'
+case \$how in
+fails | nothing)
+  # tr finds no zero byte in a text file, so there it had nothing to say.
+  if [ $t = tr ]; then
+    '$real' "\$@" >'$work/whole'
+    [ -s '$work/whole' ] || echo same >'$work/which'
+  fi
+  [ \$how = nothing ]
+  exit
+  ;;
+esac
+'$real' "\$@" >'$work/whole'
+s=\$?
+[ \$s -le 1 ] || exit \$s
+n=\$(/usr/bin/wc -c <'$work/whole')
+[ "\$(/bin/cat '$work/whole')" != "\$(/usr/bin/head -c \$((n / 2)) '$work/whole')" ] || echo same >'$work/which'
+/usr/bin/head -c \$((n / 2)) '$work/whole'
+exit \$s
+EOF
+    k=1
+    while :; do
+      for how in fails nothing half; do
+        name="sweep, $1: call $k of $t: $how"
+        start
+        mkdir -p "$notes/sub/deep"
+        echo "a note with some more text in it" >"$notes/note.md"
+        echo "another one, in a folder in a folder" >"$notes/sub/deep/er.md"
+        printf 'some\000thing' >"$notes/blob"
+        # A message that got its turn.
+        line queue-operation 2026-01-02T10:20:00.000Z '{operation: "enqueue"}' >"$work/turn"
+        line queue-operation 2026-01-02T10:20:01.000Z '{operation: "dequeue"}' >>"$work/turn"
+        cat "$script" >>"$work/turn"
+        cat "$work/turn" >"$script"
+        eval "$4"
+        path=$work/first:$work/shim:$path
+        echo 0 >"$work/count"
+        echo "$k $how" >"$work/which"
+        run "$2" "$3"
+        read -r c <"$work/count"
+        if [ "$c" -lt "$k" ]; then
+          # Every call has had its turn, and this run had none that failed.
+          name="sweep, $1: no call of $t fails"
+          cases=$((cases + 1))
+          if [ -n "${5-}" ]; then [ "$rc" = 2 ]; else [ "$rc" = 0 ]; fi || fail "exit $rc: $last"
+          break 2
+        fi
+        # There was nothing to halve.
+        [ "$(cat "$work/which")" != same ] || continue
+        cases=$((cases + 1))
+        [ "$rc" != 1 ] || fail "exit 1"
+        [ "$rc" = 0 ] || continue
+        [ -z "${5-}" ] || fail "says yes: $last"
+        # Nine calls that may fail, each named in full: the sweep, the command,
+        # which call of it, how it fails, and the call itself. Any other call
+        # has to pass the list below.
+        by=$work/case/niwa-over
+        case "$1: $t $k $how: $(cat "$work/call")" in
+        # The runs were listed before, and that whole list is still there.
+        "a closed request: mv 6 nothing: $by".??????"/out $by".??????/run-list) continue ;;
+        # There is no request file, so there's nothing to find, and jq counts the files.
+        "the automatic rule, and earlier runs: grep 4 fails: -rcF --include=request.jsonl -- $W $home/.koto/requests") continue ;;
+        # The same: no file, and no line about one, is the right answer.
+        "the automatic rule, and earlier runs: grep 4 nothing: -rcF --include=request.jsonl -- $W $home/.koto/requests") continue ;;
+        # Nothing reads this first list: this request wasn't closed, and the runs are listed again.
+        "the automatic rule, and an open request: env 1 nothing: KOTO_SESSION_BACKEND=local koto session list --execution-dir $inst") continue ;;
+        # The same first list, with only its first half.
+        "the automatic rule, and an open request: env 1 half: KOTO_SESSION_BACKEND=local koto session list --execution-dir $inst") continue ;;
+        # The same first list, and koto itself is what prints nothing.
+        "the automatic rule, and an open request: koto 5 nothing: session list --execution-dir $inst") continue ;;
+        # The same first list, and koto itself is what prints half.
+        "the automatic rule, and an open request: koto 5 half: session list --execution-dir $inst") continue ;;
+        # The same first list isn't put in its place, where nothing reads it.
+        "the automatic rule, and an open request: mv 5 nothing: $by".??????"/out $by".??????/run-list) continue ;;
+        # The second list isn't put in its place, and the first, whole one is still there.
+        "the automatic rule, and an open request: mv 8 nothing: $by".??????"/out $by".??????/run-list) continue ;;
+        esac
+        case "$how $t $(cat "$work/call")" in
+        # A search for copies that wasn't whole.
+        *" find "*imported-from*) fail "says yes: $last" ;;
+        # What wasn't tidied up, or a folder that was there.
+        *" rm "* | "nothing chmod "* | *" mkdir "* | *" find "*) ;;
+        # The quick look for a zero byte in all the notes: then each is looked at.
+        *" cat "*/jobs/11111111/tmp/* | *" tr -d "* | *" wc -c") ;;
+        # The size stands before the name.
+        "half wc -c "*/jobs/11111111/tmp/* | "half wc -c "*/.part-*) ;;
+        # Which other sessions could be asked about at the same time.
+        *" jq "*"group_by(.instance_path)"*) ;;
+        # The answer without its end, which still says finished.
+        "half tail -n 1" | "half sed \$d") ;;
+        # Its answer is the exit status, and that says all is well.
+        "half sh "*) ;;
+        *) fail "says yes: $last" ;;
+        esac
+        [ "$2" != before-remove.sh ] || {
+          [ "$(cat "$copy/tmp/note.md" 2>/dev/null)" = "a note with some more text in it" ] &&
+            [ "$(cat "$copy/tmp/sub/deep/er.md" 2>/dev/null)" = "another one, in a folder in a folder" ] && [ ! -e "$copy/tmp/blob" ]
+        } || fail "says yes without the notes"
+      done
+      k=$((k + 1))
+    done
+  done
+}
+
+shell="sh"
+if [ "${2-}" = sweep ]; then
+  shell=$(command -v sh)
+  # shellcheck disable=SC2016  # evaluated in sweep
+  {
+    sweep "the manager's word" before-remove.sh "" ""
+    # With another session's request before and after its own.
+    others='for r in q0 r2; do mkdir "$home/.koto/requests/$r"; echo "{}" >"$home/.koto/requests/$r/request.jsonl"; done'
+    sweep "the over command" over.sh over ""
+    sweep "the last check" over.sh last ""
+    sweep "a closed request" over.sh late "request closed; $others"
+    sweep "the automatic rule" over.sh late "auto; $others"
+    sweep "the automatic rule, for a blocked run" over.sh late "blocked; $others"
+    # Two earlier runs in its folder: r2 on the same branch as the last one, and
+    # r3, which named no pull request, on a branch that's still there.
+    mine='has_branch() { echo "{\"type\":\"variable_captured\",\"payload\":{\"key\":\"BRANCH\",\"value\":\"$2\"}}" >>"$home/.koto/sessions/$1/koto-$1.state.jsonl"; }
+      auto; has_branch r1 later
+      edit "$fake/runs" ".sessions += [.sessions[1] + {id: \"r2\", state: \"done_blocked\", finished_at: \"2026-01-02T10:20:00Z\"}, .sessions[1] + {id: \"r3\", finished_at: \"2026-01-02T10:10:00Z\"}]"
+      runlog r2 ci_monitor done_blocked "{}"; runlog r3 ci_monitor "done" "{}"; '
+    sweep "the automatic rule, and earlier runs" over.sh late "$mine has_branch r2 later; has_branch r3 work"
+    sweep "the automatic rule, and an earlier run nobody finished" over.sh late "$mine has_branch r2 other; has_branch r3 work" never
+    sweep "the automatic rule, and an earlier run whose branch is gone" over.sh late "$mine has_branch r2 later; has_branch r3 gone" never
+    sweep "the automatic rule, and an earlier run on no known branch" over.sh late "$mine has_branch r3 work" never
+    sweep "a session on the keep list" over.sh late 'echo "keep worker_one" >>"$switch"' never
+    # An open request that an earlier pass has named.
+    sweep "the automatic rule, and an open request" over.sh late "request open; auto; $others"'
+      run over.sh late
+      note=$home/.local/state/tsukumogami/named/unit
+      sed "1s/.*/$(($(date +%s) - 60))/" "$note" >"$work/older"
+      cat "$work/older" >"$note"'
+    # Nothing that fails may hide a request that ended in failure, a message
+    # that was waiting, or a session that it started.
+    sweep "a waiting message" over.sh over 'line queue-operation 2026-01-02T10:30:00.000Z "{operation: \"enqueue\"}" >>"$script"' never
+    sweep "a session it started" over.sh over 'jq -nc --arg i "$W" --arg c "$C" "{session_id: \$c, instance: \"gone\", parent_session: {id: \$i}}" >"$root/.niwa-lineage/$C.json"' never
+    sweep "an imported run" over.sh over 'cat "$fake/word" >"$work/word"; auto; cat "$work/word" >"$fake/word"
+      echo "{\"type\":\"session_imported\"}" >>"$log"' never
+    sweep "a run that another one is a copy of" over.sh last 'for r in q1 r1 q2; do
+      mkdir -p "$home/.koto/sessions/of-$r/ctx/koto"
+      echo "{\"from_session\":\"$r\"}" >"$home/.koto/sessions/of-$r/ctx/koto/imported-from"
+      echo "{\"type\":\"session_imported\",\"payload\":{\"from_workspace\":\"/elsewhere\"}}" >"$home/.koto/sessions/of-$r/koto-of-$r.state.jsonl"
+    done
+    edit "$fake/runs" ".sessions += [{id: \"r1\"}]"
+    runlog r1 x "done" "{}"' never
+    sweep "a copy that came from its instance" over.sh last 'for r in q1 q2 q3; do
+      mkdir -p "$home/.koto/sessions/$r/ctx/koto"
+      echo "{\"from_session\":\"$r\"}" >"$home/.koto/sessions/$r/ctx/koto/imported-from"
+      at=/elsewhere
+      [ "$r" != q2 ] || at=$inst/public
+      for w in /a "$at" /b; do echo "{\"type\":\"session_imported\",\"payload\":{\"from_workspace\":\"$w\"}}"; done >"$home/.koto/sessions/$r/koto-$r.state.jsonl"
+    done' never
+    sweep "a request it opened itself" over.sh over 'request closed; jq -c ".requested_by = \"anchor-$W\"" "$fake/request" >"$work/own-request"; cat "$work/own-request" >"$fake/request"' never
+    sweep "the automatic rule, and a failed request" over.sh late \
+      "auto; request closed '.legs.work.result.status = \"failure\"'; $others" never
+  }
+  if [ "$fails" -gt 0 ]; then
+    echo "$fails failed of $cases"
+    exit 1
+  fi
+  echo "PASS: $cases cases"
+  exit 0
+fi
+# With a real koto in place of the stand-in, whose store is under the case's own
+# home: does koto write what the cases above assume?
+if [ "${2-}" = koto ]; then
+  koto=${3-}
+  case $koto in /*) ;; *) koto= ;; esac
+  [ -x "$koto" ] || {
+    echo "FAIL: name the real koto by its full path"
+    exit 1
+  }
+  shell=$(command -v sh)
+  # k ANCHOR FOLDER ARGS...: koto as that session calls it there.
+  k() {
+    local who=$1 at=$2
+    shift 2
+    (cd "$at" && env -i PATH="$tools" HOME="$home" KOTO_ANCHOR="anchor-$who" CLAUDE_CODE_SESSION_ID="$who" "$koto" "$@") >"$work/koto.out" 2>"$work/koto.err" || {
+      fail "koto $* ended with $?: $(cat "$work/koto.out" "$work/koto.err")"
+      return 1
+    }
+  }
+  # fresh: the finished session, whose manager and itself have only what koto
+  # wrote. The worker has the run `part`, and its manager the run `lead`.
+  fresh() {
+    start
+    rm -r "$home/.koto"
+    rm -f "$tools/koto"
+    mkdir "$work/case/manager"
+    path=$work/real:$tools
+    rm -rf "$work/real"
+    mkdir "$work/real"
+    ln -s "$koto" "$work/real/koto"
+    cp "$stand/gh" "$work/real/"
+    printf 'on\nkoto 0.0.1\n' >"$switch"
+    printf '%s\n' --- 'name: small' 'version: "1.0"' 'initial_state: one' 'states:' '  one:' '    accepts:' '      go:' \
+      '        type: enum' '        values: [stay, end]' '        required: true' '    transitions:' '      - target: done' \
+      '        when: {go: end}' '  done:' '    terminal: true' --- '' '## one' '' 'Say when.' '' '## done' '' 'Done.' >"$work/case/small.md"
+    k "$M" "$work/case/manager" session anchor open --harness-session "$M" --source startup
+    k "$W" "$inst" session anchor open --harness-session "$W" --source startup --dispatched-by "anchor-$M"
+    k "$M" "$work/case/manager" init lead --template "$work/case/small.md"
+  }
+  # asked RUN ANCHOR FOLDER: that run opens a request, and the worker answers it.
+  asked() {
+    k "$2" "$3" request create --role work --template small.md --inputs "{}" --requested-by "$1" --coordinator-of-record "$1"
+    req=$(jq -r '.request_id? // empty' "$work/koto.out" 2>/dev/null)
+    [ -n "$req" ] || req=$(tail -n 1 "$work/koto.out")
+    [ "$1" = part ] || k "$W" "$inst" init part --template "$work/case/small.md"
+    k "$W" "$inst" request attach "$req" work --session part
+    k "$W" "$inst" next part --with-data '{"go": "end"}' --no-cleanup
+  }
+  # says STATUS REASON: over.sh's answer.
+  says() {
+    rm -rf "$home/.local/state" # a no is remembered for the next pass
+    run over.sh over
+    expect "$1" "$2"
+    printf '%s: %s\n' "$name" "$last"
+  }
+  name="real koto: nobody said anything"
+  fresh
+  says 2 "not finished: nobody has recorded its work as finished"
+  name="real koto: its manager called it finished"
+  k "$M" "$work/case/manager" decisions record "anchor-$M" --kind judgment --outcome settled --subject "what=finished:$W"
+  says 0 "finished: the session that started it says so"
+  name="real koto: its manager's request, answered and still open"
+  fresh
+  asked lead "$M" "$work/case/manager"
+  says 2 "not finished: its koto request is still open"
+  name="real koto: its manager opened the request and closed it"
+  k "$M" "$work/case/manager" request close "$req"
+  says 0 "finished: its koto request is closed"
+  name="real koto: it closed its manager's request, and said so"
+  fresh
+  asked lead "$M" "$work/case/manager"
+  k "$W" "$inst" request close "$req" --issued-by part
+  says 2 "not finished: it closed its koto request itself, and nobody else called it finished"
+  name="real koto: its own run opened the request, answered it and closed it"
+  fresh
+  k "$W" "$inst" init mine --template "$work/case/small.md"
+  asked mine "$W" "$inst"
+  k "$W" "$inst" next mine --with-data '{"go": "end"}' --no-cleanup
+  k "$W" "$inst" request close "$req"
+  says 2 "not finished: it opened its koto request itself, and nobody else called it finished"
+  name="real koto: an imported run that was started over"
+  fresh
+  asked lead "$M" "$work/case/manager"
+  k "$M" "$work/case/manager" request close "$req"
+  says 0 "finished: its koto request is closed"
+  # Importing takes a shared store, so what an import writes is added by hand:
+  # its event, and the key that says what the run is a copy of.
+  k "$M" "$work/case/manager" init moved --template "$work/case/small.md"
+  log=$home/.koto/sessions/moved/koto-moved.state.jsonl
+  from='{"from_session":"source","from_session_id":"0000"}'
+  mkdir -p "$home/.koto/sessions/moved/ctx/koto"
+  printf '%s' "$from" >"$home/.koto/sessions/moved/ctx/koto/imported-from"
+  tail -n 1 "$log" | jq -c --argjson size "${#from}" '{seq: (.seq + 1), timestamp, type: "session_imported",
+      payload: {from_workspace: "/elsewhere", from_session: "source", from_session_id: "0000", machine_id: "m"}},
+    {seq: (.seq + 2), timestamp, type: "context_added", payload: {key: "koto/imported-from", hash: ("0" * 64), size: $size}}' >"$work/lines"
+  cat "$work/lines" >>"$log"
+  k "$W" "$inst" session replace moved --restart
+  k "$W" "$inst" next moved --with-data '{"go": "end"}' --no-cleanup
+  ! grep -q '"session_imported"' "$log" || fail "the log still has the import, so this case shows nothing"
+  says 2 "kept: one of its koto runs was brought here from another machine, so it's kept"
+  if [ "$fails" -gt 0 ]; then
+    echo "$fails failed of $cases"
+    exit 1
+  fi
+  echo "PASS: $cases cases with $("$koto" version)"
+  exit 0
+fi
+name="no script calls a koto command that deletes or ends something"
+cases=$((cases + 1))
+! grep -vhE '^ *#' "$scripts"/*.sh | grep -E 'cleanup|[^-]prune|cancel' || fail "see above"
+suite
+if [ -z "$(sh -c 'echo "${BASH_VERSION-}"')" ]; then
+  shell=$(command -v bash)
+  suite
+elif [ -x /bin/dash ]; then
+  # macOS: its sh is bash, and dash comes with it.
+  shell=/bin/dash
+  suite
+fi
+
+if [ "$fails" -gt 0 ]; then
+  echo "$fails failed of $cases"
+  exit 1
+fi
+echo "PASS: $cases cases"
