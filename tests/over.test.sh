@@ -227,7 +227,7 @@ run() {
   fi
   said=$(cd "$root" && env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
     NIWA_REMOVE_STEP="${step-reap}" NIWA_REMOVE_SESSIONS_ENDED="${ended-}" CLAUDE_CODE_SESSION_ID="${me-$M}" \
-    GH_TOKEN="${token-}" KOTO_HOME="${koto_home-}" \
+    "${token_name-GH_TOKEN}=${token-made-up}" GH_HOST="${gh_host-}" KOTO_HOME="${koto_home-}" \
     "$shell" ".niwa/answers/$s" "$@" 2>"$work/err"
     exit $?)
   rc=$?
@@ -258,7 +258,7 @@ pass() {
   echo "$W" >"$work/case/ids.unit"
   touch -t 202601021100 "$state" "$timeline" "$sess"
   printf '%s\n' "${then-}" >"$work/case/then"
-  (cd "$root" && env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_STEP=reap "$shell" -c '
+  (cd "$root" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_STEP=reap "$shell" -c '
     shell=$1
     shift
     for u in "$@"; do
@@ -495,7 +495,7 @@ suite() {
       path=$work/min
       [ "$(id -u)" = 0 ] || chmod 000 "$script" "$inst" "${notes%/tmp}"
       find "$work/case" -print 2>/dev/null | sort >"$work/before"
-      said=$(cd "$root" && env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
+      said=$(cd "$root" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
         "$(command -v "$shell")" .niwa/answers/over.sh "$m" 2>"$work/err")
       rc=$?
       last=$said
@@ -1642,7 +1642,7 @@ EOF
     name="over: stopped by $sig"
     start
     : >"$fake/word.hang"
-    (cd "$root" && exec env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" \
+    (cd "$root" && exec env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" \
       "$shell" .niwa/answers/over.sh >"$work/stopped" 2>/dev/null) &
     pid=$!
     sleep 1
@@ -1902,12 +1902,59 @@ EOF
         ;;
       esac
       [ "$s" = over.sh ] || [ "$how" = koto ] || [ -s "$fake/gh.calls" ] || fail "didn't ask GitHub"
-      if [ -e "$fake/gh.calls" ] && grep -v '^api graphql -f query=query{' "$fake/gh.calls"; then
+      if [ -e "$fake/gh.calls" ] && grep -v '^api graphql --hostname github.com -f query=query{' "$fake/gh.calls"; then
         fail "asked GitHub for something other than a read"
       fi
     done
   done
-  token=
+  unset token
+
+  # --- Without the workspace's token gh isn't started at all, in either place ---
+  missing="$unsure the workspace's token (GH_TOKEN) is missing, so GitHub isn't asked"
+  for how in unset empty github-token enterprise; do
+    for where in branches automatic; do
+      for s in "over.sh late" before-remove.sh; do
+        name="no token ($how), $where: $s"
+        start
+        [ "$where" = branches ] || { auto; waits_for "$five:human"; }
+        case $how in
+        unset) token_name=NOT_THE_TOKEN ;;
+        empty) token= ;;
+        github-token) token_name=GITHUB_TOKEN ;;
+        enterprise) token_name=GH_ENTERPRISE_TOKEN ;;
+        esac
+        # shellcheck disable=SC2086
+        run $s
+        unset token token_name
+        expect 2 "$missing"
+        [ ! -e "$fake/gh.calls" ] || fail "started gh: $(cat "$fake/gh.calls")"
+      done
+    done
+    name="no token ($how): the listing"
+    start
+    case $how in
+    unset) token_name=NOT_THE_TOKEN ;;
+    empty) token= ;;
+    github-token) token_name=GITHUB_TOKEN ;;
+    enterprise) token_name=GH_ENTERPRISE_TOKEN ;;
+    esac
+    run finished-list.sh
+    unset token token_name
+    cases=$((cases + 1))
+    case $said in *"keep worker_one: $missing"*) ;; *) fail "printed: $said" ;; esac
+    [ ! -e "$fake/gh.calls" ] || fail "started gh: $(cat "$fake/gh.calls")"
+  done
+  for where in branches automatic; do
+    name="with the token, $where: gh is asked, and at github.com whatever GH_HOST says"
+    start
+    [ "$where" = branches ] || auto
+    gh_host=other.example.com
+    run over.sh late
+    unset gh_host
+    expect 0 "finished:"
+    [ -s "$fake/gh.calls" ] || fail "didn't ask GitHub"
+    grep -v '^api graphql --hostname github.com -f ' "$fake/gh.calls" && fail "asked without naming the host"
+  done
 
   # --- before-remove.sh: what's copied ---
   name="before-remove: what's left out"
@@ -2091,7 +2138,7 @@ b.md"
   without cp
   printf '#!/bin/sh\nexec /bin/sleep 20\n' | standin "$work/min/cp"
   set -m
-  (cd "$root" && exec env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" \
+  (cd "$root" && exec env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" \
     NIWA_REMOVE_STEP=reap "$shell" .niwa/answers/before-remove.sh >"$work/stopped" 2>/dev/null) &
   pid=$!
   set +m
@@ -2382,7 +2429,7 @@ EOF
     : >"$fake/calls"
     mkdir -p "$work/scratch"
     state >"$work/before"
-    said=$(cd "$work" && env -i PATH="$path" HOME="$home" TMPDIR="$work/scratch" "$shell" "$work/own/finished-list.sh" --read-only "$root" 2>"$work/err")
+    said=$(cd "$work" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/scratch" "$shell" "$work/own/finished-list.sh" --read-only "$root" 2>"$work/err")
     rc=$?
     state >"$work/after"
     mv "$work/case/answers" "$root/.niwa/answers"

@@ -126,10 +126,56 @@ was copied from another one. If its line about the import is missing or can't be
 read, every session that would otherwise go is under "Couldn't check", with the
 full path of that log. Nothing is removed until somebody has looked at it.
 
-The listing asks koto and GitHub, so run it from a session or terminal that is
-signed in to both. niwa makes its own checks afterwards and may keep some of the
-sessions under "Would go". `niwa list` shows the answer niwa itself got the last
-time it asked. While removal is off, it shows no reasons; the listing does.
+The listing asks koto and GitHub, so run it from a session or terminal that has
+koto's settings and the workspace's `GH_TOKEN`. niwa makes its own checks
+afterwards and may keep some of the sessions under "Would go". `niwa list` shows
+the answer niwa itself got the last time it asked. While removal is off, it shows
+no reasons; the listing does.
+
+### Without the workspace's token
+
+To see whether pull requests are merged, the scripts read GitHub with the
+workspace's `GH_TOKEN`, and never with another sign-in: not with `GITHUB_TOKEN`,
+and not with the one `gh` may have on the machine. If the token is missing, they
+don't start `gh`. A session with pull requests to look up is then under "Couldn't
+check", with the missing token as the reason.
+
+That goes for these scripts only. niwa's own check before a removal takes a token
+from the environment, `GITHUB_TOKEN` or `GH_TOKEN`, and if neither is set it can
+use this machine's `gh` sign-in, as it does today.
+
+For a removal, niwa takes the token's value from the workspace's configuration,
+your personal one, or a vault that one of them names. A token that's only
+exported in the shell doesn't count there. The listing isn't started by niwa: it
+uses the `GH_TOKEN` it finds, and can't tell the workspace's from one you
+exported yourself.
+
+Up to niwa 0.70.0, a missing value changes little: removals by hand work as
+before, with a warning, and a removal pass keeps each finished session it would
+have to look up.
+
+### What a machine without the token sees from niwa 0.71.0 on
+
+niwa then doesn't start a `before_remove` command whose `secrets` list names a
+key without a value. So it keeps every instance in the workspace, whether the
+switch is on or off:
+
+- `niwa cleanup` and `niwa destroy` fail, and the instance stays.
+- `niwa retire` marks the session, says "kept by a disagreement" and ends
+  without an error, but the instance stays there too.
+- A removal pass, and so every `niwa dispatch`, removes nothing.
+
+Each names the key and the way out:
+
+```
+[session.before_remove] was not started: its secrets list names keys with no
+value: GH_TOKEN (the configuration gives no value). Either store a value (`niwa
+apply` does once the vault gives one) or take the key off that list
+```
+
+With the key off the list, removals by hand work again, and the clean-up removes
+no session that has pull requests to look up. The two keys of koto's store on
+the same list have the same effect when they have no value.
 
 If the keep list has a name that no session on the machine has, the listing
 names it and stops before it opens anything, because it may be a typing mistake.
