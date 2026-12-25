@@ -351,7 +351,7 @@ expect() {
   cases=$((cases + 1))
   [ "$rc" = "$1" ] || fail "exit $rc, not $1 (said: $last)"
   case $last in "$2"*) ;; *) fail "said \"$last\", not \"$2...\"" ;; esac
-  [ "${#last}" -le 200 ] || fail "the reason is longer than the 200 characters niwa keeps"
+  [ -n "${whole_path-}" ] || [ "${#last}" -le 200 ] || fail "the reason is longer than the 200 characters niwa keeps"
   [ ! -s "$work/err" ] || fail "wrote to standard error: $(head -n 2 "$work/err")"
   [ -z "$(find "$work/case" -maxdepth 1 -name 'niwa-over.*')" ] || fail "left its temporary folder behind"
 }
@@ -478,11 +478,11 @@ suite() {
     mode_case "$m" "koto's version is cut off" 2 "$unsure koto's version" 'printf "koto 900.62.0 (0123abc x)" >"$fake/version"'
   done
   for bad in "koto " "koto" "koto 900.62" "koto 900.62.0 " "koto  900.62.0" "koto v900.62.0" "koto 900.62.0-rc.1" "koto >=900.62.0" "Koto 900.62.0" "koto 900.62.x"; do
-    over "an unreadable koto line: '$bad'" 2 "$unsure line 2" "printf 'on\n%s\n' '$bad' >\"\$switch\""
-    late "an unreadable koto line: '$bad'" 2 "$unsure line 2" "printf 'on\n%s\n' '$bad' >\"\$switch\""
+    over "an unreadable koto line: '$bad'" 2 "$badswitch line 2" "printf 'on\n%s\n' '$bad' >\"\$switch\""
+    late "an unreadable koto line: '$bad'" 2 "$badswitch line 2" "printf 'on\n%s\n' '$bad' >\"\$switch\""
   done
   late "two koto lines" 2 "$unsure" 'echo "koto 900.1.0" >>"$switch"'
-  late "a koto line that was cut off" 2 "$unsure the last line" 'printf "on\nkoto 900.62.0" >"$switch"'
+  late "a koto line that was cut off" 2 "$badswitch its last line" 'printf "on\nkoto 900.62.0" >"$switch"'
 
   # --- The switch ---
   # Off, or without the file, nothing at all is looked at: this works without
@@ -672,7 +672,7 @@ suite() {
   [ ! -e "$work/case/opened" ] || fail "opened: $(cat "$work/case/opened")"
   over "part of a name" 0 "finished:" 'printf "on\nkoto 900.62.0\nkeep worker\n" >"$switch"'
   for bad in "keep" "keep " "keep  worker_two" "keep worker_two worker_three" "Keep worker_two" "remove worker_two" "# a remark" "" "keep *"; do
-    over "an unreadable line: '$bad'" 2 "$unsure line 2" 'printf "on\n%s\nkeep worker_two\n" "$bad" >"$switch"'
+    over "an unreadable line: '$bad'" 2 "$badswitch line 2" 'printf "on\n%s\nkeep worker_two\n" "$bad" >"$switch"'
   done
   over "a list, and no name on record" 2 "$unsure" 'printf "on\nkeep worker_two\n" >"$switch"; edit "$launch" "del(.session_name)"'
 
@@ -1047,18 +1047,18 @@ EOF
       "exec '$tools/jq' \"\$@\"" | standin "$work/min/jq"
   }
   job=$home/.claude/jobs/11111111
-  below="kept: something is mounted at"
+  below="kept: unmount what is mounted in its"
   nolist="$unsure the list of what's mounted on this machine can't be read"
   for m in over late last; do
     mode_case "$m" "nothing is mounted below it" 0 "finished:" 'mounted'
-    mode_case "$m" "a mount below the job folder" 2 "$below $job/tmp/data; unmount it first" 'mounted "$job/tmp/data"'
-    mode_case "$m" "a mount below the instance" 2 "$below $inst/public/alpha/x; unmount it first" 'mounted "$inst/public/alpha/x"'
-    mode_case "$m" "the job folder itself is a mount" 2 "$below $job; unmount it first" 'mounted "$job"'
-    mode_case "$m" "the instance itself is a mount" 2 "$below $inst; unmount it first" 'mounted "$inst"'
+    mode_case "$m" "a mount below the job folder" 2 "$below job folder at tmp/data" 'mounted "$job/tmp/data"'
+    mode_case "$m" "a mount below the instance" 2 "$below instance at public/alpha/x" 'mounted "$inst/public/alpha/x"'
+    mode_case "$m" "the job folder itself is a mount" 2 "kept: unmount its job folder, which is a mounted folder" 'mounted "$job"'
+    mode_case "$m" "the instance itself is a mount" 2 "kept: unmount its instance, which is a mounted folder" 'mounted "$inst"'
     mode_case "$m" "mounts at neighbours with similar names" 0 "finished:" 'mounted "${job}2" "$job-x/tmp" "${inst}2/a" "$root/other/unit/a" "${job%1}"'
-    mode_case "$m" "a mount with a space in its path" 2 "$below $job/tmp/my data; unmount it first" 'mounted "$job/tmp/my\\040data"'
-    mode_case "$m" "a mount with a tab and a backslash in its path" 2 "$below $inst/a?b\\c; unmount it first" 'mounted "$inst/a\\011b\\134c"'
-    mode_case "$m" "a mount in the middle of the list" 2 "$below $job/x;" 'mounted /a "$job/x" /b'
+    mode_case "$m" "a mount with a space in its path" 2 "$below job folder at tmp/my data" 'mounted "$job/tmp/my\\040data"'
+    mode_case "$m" "a mount with a tab and a backslash in its path" 2 "$below instance at a?b\\c" 'mounted "$inst/a\\011b\\134c"'
+    mode_case "$m" "a mount in the middle of the list" 2 "$below job folder at x" 'mounted /a "$job/x" /b'
     mode_case "$m" "the list of mounts isn't there" 2 "$nolist" 'mounted; rm "$work/mounts"'
     mode_case "$m" "the list of mounts is empty" 2 "$nolist" 'mounted; : >"$work/mounts"'
     mode_case "$m" "the list of mounts was cut off" 2 "$nolist" 'mounted; printf "91 28 252:1 / /ho" >>"$work/mounts"'
@@ -1069,8 +1069,11 @@ EOF
       mode_case "$m" "it can't be told which system it is: $how" 2 "$unsure it can't be told which system this is" "its uname '$how'"
     done
   done
-  late "the job folder is reached through a link" 2 "$below $home/elsewhere/11111111/x;" \
+  late "the job folder is reached through a link" 2 "$below job folder at x" \
     'mv "$home/.claude/jobs" "$home/elsewhere"; ln -s "$home/elsewhere" "$home/.claude/jobs"; mounted "$home/elsewhere/11111111/x"'
+  late "the instance is reached through a link, and something is mounted in it" 2 "$below instance at a/x" \
+    'mv "$inst" "$root/real"; ln -s real "$inst"; mounted "$root/real/a/x"'
+  late "a mount in the instance with an empty name" 2 "$below instance at $inst/" 'mounted "$inst/"'
 
   # --- A koto run that was brought here from another machine ---
   # brought ROUTE: its run r1 was, and ROUTE says that its work is finished.
@@ -1607,7 +1610,16 @@ EOF
   # Repositories it doesn't look into.
   unseen="$unsure a repository in its instance lies deeper than this looks"
   tree='mkdir -p "$inst/.niwa/worktrees/w"; echo "gitdir: $inst/public/alpha/.git/worktrees/w" >"$inst/.niwa/worktrees/w/.git"'
-  late "a clone three folders deep" 2 "$unseen" 'git init -q "$inst/public/alpha/sub"'
+  late "a clone three folders deep" 2 "$unseen, or is a part of another: public/alpha/sub" 'git init -q "$inst/public/alpha/sub"'
+  late "a deep clone, and an instance behind a link" 2 "$unseen, or is a part of another: x/y/z" \
+    'mv "$inst" "$root/real"; ln -s real "$inst"; git init -q "$inst/x/y/z"'
+  late "a deep clone whose path is spelled another way" 2 "$unseen, or is a part of another: /other/unit/x/y/z" \
+    "git init -q \"\$inst/x/y/z\"; its find 'case \$* in *git.end*) \$real \"\$@\" | sed \"s,^.*/x/y/z/,/other/unit/x/y/z/,\"; exit ;; esac; exec \$real \"\$@\"'"
+  # Nothing is left of this path, so the whole one is said. Its end may be lost.
+  whole_path=1
+  late "a clone in a folder whose name begins with a line end" 2 "$unseen, or is a part of another: $inst/" 'mkdir -p "$inst/
+b/.git"'
+  whole_path=
   late "a clone far down, and the request is closed" 2 "$unseen" 'request closed; mkdir -p "$inst/public/alpha/a/b/c/d/.git"'
   late "a clone in a hidden folder" 2 "$unseen" 'git init -q "$inst/.niwa/one"'
   late "a clone in a folder that's no clone itself" 2 "$unseen" 'git init -q "$inst/x/y/z"'
