@@ -478,6 +478,47 @@ suite() {
     mode_case "$m" "koto's version fails" 2 "$unsure koto's version" 'echo 3 >"$fake/version.rc"'
     mode_case "$m" "koto's version is cut off" 2 "$unsure koto's version" 'printf "koto 900.62.0 (0123abc x)" >"$fake/version"'
   done
+
+  # The script names the oldest one that may be used, and nothing else does.
+  oldest=$(sed -n 's/^oldest_koto=\([0-9.]*\).*/\1/p' "$scripts/over.sh")
+  name="the oldest koto is named once"
+  cases=$((cases + 1))
+  case $oldest in *.*.*) ;; *) fail "over.sh doesn't name it: $oldest" ;; esac
+  [ "$(cat "$scripts"/*.sh | grep -cF -e "$oldest" -e oldest_koto=)" = 1 ] || fail "$oldest stands in more than one line of the scripts"
+  two=${oldest#*.}
+  two=${two%.*}
+  before=${oldest%%.*}.$((two - 1)).1
+  later=${oldest%%.*}.$((two + 1)).0
+  # kotos LINE HAS: the line in the switch file, and the koto on this machine.
+  kotos() {
+    printf 'on\nkoto %s\nautomatic\n' "$1" >"$switch"
+    echo "koto $2 (0123abc 2026-01-01T00:00:00Z)" >"$fake/version"
+  }
+  for m in over late last full; do
+    for how in true "request closed" auto; do
+      mode_case "$m" "the line says koto $before, and so does koto: $how" 2 \
+        "kept: finished, but removing it needs koto $oldest or later, and this machine has $before" "$how; kotos $before $before"
+      mode_case "$m" "the line says koto $before, and koto is $oldest: $how" 0 "finished:" "$how; kotos $before $oldest"
+      mode_case "$m" "the line says koto $later, and koto is $oldest: $how" 2 \
+        "kept: finished, but removing it needs koto $later or later, and this machine has $oldest" "$how; kotos $later $oldest"
+    done
+    mode_case "$m" "the line says koto 0.0.1, and koto is $before" 2 "kept: finished, but removing it needs koto $oldest or later" "kotos 0.0.1 $before"
+    mode_case "$m" "the line says koto $before, and koto is $oldest-rc.1" 2 "kept: finished, but removing it needs koto $oldest or later" "kotos $before $oldest-rc.1"
+    mode_case "$m" "the line says koto $oldest, and so does koto" 0 "finished:" "kotos $oldest $oldest"
+    mode_case "$m" "the line says koto $later, and so does koto" 0 "finished:" "kotos $later $later"
+  done
+  mode_case store "the line and koto are $before" 0 "the store is fine" "kotos $before $before"
+  name="before-remove: the line and koto are $before, in a pass"
+  start
+  kotos "$before" "$before"
+  run before-remove.sh
+  expect 2 "kept: finished, but removing it needs koto $oldest or later"
+  [ ! -e "$store" ] || fail "copied notes"
+  for s in cleanup destroy retire reset; do
+    name="before-remove: the line and koto are $before, by hand, for $s"
+    step=$s run before-remove.sh
+    expect 0 ""
+  done
   for bad in "koto " "koto" "koto 900.62" "koto 900.62.0 " "koto  900.62.0" "koto v900.62.0" "koto 900.62.0-rc.1" "koto >=900.62.0" "Koto 900.62.0" "koto 900.62.x"; do
     over "an unreadable koto line: '$bad'" 2 "$badswitch line 2" "printf 'on\n%s\n' '$bad' >\"\$switch\""
     late "an unreadable koto line: '$bad'" 2 "$badswitch line 2" "printf 'on\n%s\n' '$bad' >\"\$switch\""
@@ -753,8 +794,8 @@ suite() {
   over "a transcript that isn't one" 2 "$unsure" 'echo "hello" >"$script"'
 
   # --- New work after it was called finished ---
-  again="$not something happened after it was called finished: read the last report, stop it, then record finished again"
-  again_request="$not something happened after its koto request was closed: read the last report, stop it, then record finished"
+  again="$not something happened after it was called finished: read everything since your last answer, stop it, then record finished again"
+  again_request="$not something happened after its koto request was closed: read everything since your last answer, stop it, then record finished"
   more='line user 2026-01-02T12:30:00.000Z "{message: {content: \"one more thing\"}}" >>"$script"
     line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
   over "a prompt after the word" 2 "$again" "$more"
@@ -1053,6 +1094,24 @@ EOF
       done
       mode_case "$m" "$n a question, and no other entry" 2 "$stood" "said_by $way; entries blocked 11:00:01; ended_as stopped idle 11:30:00.5"
       mode_case "$m" "$n a question before the last prompt, and no entry since" 2 "$stood" "said_by $way; entries 'done' 09:30:00 blocked 09:40:00"
+      # Something woke it, and it was stopped before another turn ended. The last
+      # turn ended at 11:00:00.
+      woken="running 11:10:00 working 11:10:05; ended_as stopped idle 11:30:00.5"
+      mode_case "$m" "$n a question, and then only woken" 2 "$stood" "said_by $way; entries working 10:00:01 blocked 11:00:01 $woken"
+      mode_case "$m" "$n a question answered, then another one, and then only woken" 2 "$stood" \
+        "said_by $way; entries blocked 10:30:00 working 10:31:00 blocked 11:00:01 $woken"
+      for at in 11:00:00.999 11:00:00.000 10:59:59.999 10:59:59.000; do
+        mode_case "$m" "$n a question at $at, and then only woken" 2 "$stood" "said_by $way; entries blocked $at $woken"
+      done
+      mode_case "$m" "$n a question answered in the next turn" 0 "$yes" \
+        "said_by $way; entries blocked 11:00:01 working 11:20:00 'done' 11:30:01; ended_as 'done' idle 11:30:01.5"'
+         line user 2026-01-02T11:20:00.000Z "{message: {content: \"this one\"}}" >>"$script"; answer 11:30:00.000'
+      for at in '' '"at":"yesterday",' '"at":null,'; do
+        mode_case "$m" "$n a question with the time '$at'" 2 "$odd_line" \
+          "said_by $way; echo '{$at\"state\":\"blocked\"}' >\"\$timeline\"; echo '{\"at\":\"2026-01-02T11:00:01Z\",\"state\":\"done\"}' >>\"\$timeline\""
+      done
+      mode_case "$m" "$n half a line in the middle of timeline.jsonl" 2 "$odd_line" \
+        "said_by $way"'; w=$(cat "$timeline"); printf "{\"at\":\"x\",\"sta\n%s\n" "$w" >"$timeline"'
       mode_case "$m" "$n a question, answered, and done" 0 "$yes" "said_by $way; entries blocked 09:59:00 working 10:00:01 'done' 11:00:01"
       mode_case "$m" "$n no timeline.jsonl" 2 "$unsure its timeline.jsonl is missing" "said_by $way"'; rm "$timeline"'
       mode_case "$m" "$n an empty timeline.jsonl" 2 "$odd_line" "said_by $way"'; : >"$timeline"'
@@ -1084,6 +1143,7 @@ EOF
       mode_case "$m" "$n its last turn ended just before that" 0 "$yes" "said_by $way"'; answer 11:59:58.000; ended_as "done" idle 11:59:58.999'
       mode_case "$m" "$n stopped, and that later" 0 "$yes" "said_by $way"'; ended_as stopped idle 11:30:00.5'
       mode_case "$m" "$n a question answered in the same turn, and that later" 0 "$yes" "said_by $way; entries blocked 10:30:00 'done' 11:00:01"
+      mode_case "$m" "$n a question two seconds before the turn's end, and then only woken" 0 "$yes" "said_by $way; entries blocked 10:59:58.999 $woken"
       mode_case "$m" "$n a question answered, and the turn's end isn't in the timeline" 0 "$yes" "said_by $way; entries blocked 10:30:00 working 10:31:00"
       mode_case "$m" "$n Claude Code's own lines later" 0 "$yes" \
         "said_by $way"'; line system 2026-01-02T19:00:00.000Z "{subtype: \"informational\"}" >>"$script"; echo "{\"type\":\"cost-state\"}" >>"$script"'

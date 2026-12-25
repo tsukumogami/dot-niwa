@@ -61,8 +61,9 @@ keep worker_two-5e6f7a8b
   is looked at when niwa asks. The other lines are read all the same, for the
   listing.
 - `koto <version>` is the oldest koto that may be used here. Without this line,
-  or with an older koto on the machine, nothing is removed. The first release it
-  may name is v0.63.0. It holds all of these:
+  or with an older koto on the machine, nothing is removed. The scripts need at
+  least v0.63.0. A lower number here doesn't change that, and a higher one counts.
+  That release holds all of these:
   - [koto#1233](https://github.com/tsukumogami/koto/issues/1233): asked whether
     a path is still needed, koto said no even when it couldn't read a question
     that a session there had asked. With the fix it says that it can't tell, and
@@ -114,8 +115,10 @@ keep worker_two-5e6f7a8b
      questions, pull requests and later keep words aren't looked at.
   6. [koto#1289](https://github.com/tsukumogami/koto/issues/1289) and
      [koto#1290](https://github.com/tsukumogami/koto/issues/1290) are fixed, and
-     the machine has a koto with both. Until then a question that another
-     session asked from another machine can go unnoticed here.
+     the machine has a koto with both. Until then koto can answer from this
+     machine's own copy of a session without noticing that the shared store holds
+     a newer one, and a question that another session asked from another machine
+     can go unnoticed here.
 
 ### When the file can't be used
 
@@ -310,17 +313,18 @@ Recording it removes nothing by itself. **Anything that happens to the worker
 afterwards undoes the word**, a message to it or one more turn for example. Stopping
 it only then can undo the word too, so stop first and record after. If it was the
 other way round, record it once more. When the word is undone, the listing says
-"something happened after it was called finished: read the last report, stop it,
-then record finished again". Do that, but read everything since you last answered
-it, as before. If the word comes within a second or two of the stop, it doesn't
-count either; record it once more.
+"something happened after it was called finished: read everything since your last
+answer, stop it, then record finished again". If the word comes within a second or
+two of the stop, it doesn't count either; record it once more.
 
 **Read first.** If the worker wrote a question or left something undecided, answer
 it first. Don't stop the worker and don't record "finished": after a stop the
 scripts may not see the question any more. [Some questions](#limits) they never
 see. The last report alone isn't enough, because a question can stand in an
 earlier one. After the stop, look once more whether anything new came in while you
-were reading, and only then record.
+were reading, and only then record. If the stop falls between the end of a turn and
+the moment when Claude Code notes the turn's question in its record, that record
+ends with `working`, and the scripts can't see the question.
 
 **Stop first, then record.** The word has to be later than everything the session
 did. Without the stop, Claude Code can change its own record of the session hours
@@ -398,8 +402,12 @@ moment named under [the limits](#limits):
    that says `blocked`, or something in `needs`, `needsAsk` or `block`. Then it
    stays, whatever was said about it. Answer it, or clean it up by hand.
    It also stays when the last entry of `timeline.jsonl` there says `blocked`: it
-   stood at a question when it was stopped. Wake it with `niwa retask`, answer, let
-   the turn end, then stop it and record "finished".
+   stood at a question when it was stopped. The same goes for a `blocked` entry
+   anywhere in that file, if no turn has ended since: a session that is woken adds
+   entries before its next turn begins. The end of the turn has to be more than a
+   second later than the entry. Wake the session with `niwa retask`, answer, let
+   the turn end, then stop it and record "finished". An entry that can't be read,
+   or a `blocked` one without a time, keeps the session too.
 4. Its work is recorded as finished, in one of these ways:
    - the session that started it said so, and nothing happened to it since;
    - every koto request it worked on is closed as resolved, its part in each
