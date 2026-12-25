@@ -22,7 +22,10 @@
 #         It says "the store is fine" and ends with 0, or keeps everything.
 #
 # Input: NIWA_REMOVE_PATH (the instance) and NIWA_SESSION_IDS, from the
-# workspace root. The answer is the exit status; the last line on standard
+# workspace root, and NIWA_VERSION, by which niwa says which one asks. over, late
+# and last keep every session unless it's $oldest_niwa or later; the others,
+# which niwa doesn't ask in a pass, don't look at it.
+# The answer is the exit status; the last line on standard
 # output is the reason, which `niwa list` shows:
 #
 #   0  finished: ...
@@ -61,6 +64,8 @@ idle_hours=6     # since its last run, turn, message or merge, for automatic.sh
 # shellcheck disable=SC2034 # automatic.sh uses it
 request_hours=24 # the same, when its koto request was answered but never closed
 quiet_minutes=10 # its own files have been unchanged for this long
+# The first niwa release that passes its version. Named here and nowhere else.
+oldest_niwa=0.72.0
 
 mode=${1:-over}
 case $mode in
@@ -151,6 +156,18 @@ plain_version() {
   *) return 1 ;;
   esac
 }
+# older A B: A comes before B, both being plain versions.
+older() {
+  a=$1.
+  b=$2.
+  while [ -n "$b" ]; do
+    [ "${a%%.*}" -le "${b%%.*}" ] || return 1
+    [ "${a%%.*}" -ge "${b%%.*}" ] || return 0
+    a=${a#*.}
+    b=${b#*.}
+  done
+  return 1
+}
 
 # bad_switch WHAT: the file can't be used. Before a removal by hand this is what
 # niwa shows, so it names the file.
@@ -215,6 +232,23 @@ on:* | off:full | off:automatic) ;;
 *:late | *:last) finish 2 "not switched on here: removing finished sessions was switched off again" ;;
 *:over) finish 2 "not switched on here: removing finished sessions is switched off" ;;
 *) unsure "there's no file with this machine's keep list" ;;
+esac
+
+# niwa drops a NIWA_VERSION from its own surroundings, and it refuses a
+# configuration that lists the name. So one that's missing means a niwa from
+# before it passed its version. A build that isn't a release has no plain number.
+case $mode in
+over | late | last)
+  asks=${NIWA_VERSION-}
+  if ! plain_version "$asks" || older "$asks" "$oldest_niwa"; then
+    case $asks in
+    '') asks="this one doesn't say its version, so it's older" ;;
+    *[[:cntrl:]]* | ?????????????????????????????????????????*) asks="this one's version can't be read" ;;
+    *) asks="this one says it's $asks" ;;
+    esac
+    kept "nothing is removed unless niwa $oldest_niwa or later asks, and $asks"
+  fi
+  ;;
 esac
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/niwa-over.XXXXXX" 2>/dev/null) || {
@@ -544,13 +578,80 @@ none_elsewhere() {
 # in_instance FOLDER: it's the instance or below it, by whole names.
 in_instance() { case $1/ in "$inst"/* | "$real_inst"/*) ;; *) return 1 ;; esac; }
 
-# after TIME: TIME is a UTC time, and later than the last prompt.
+# after TIME WHAT WAY: WHAT happened at TIME, a UTC time, and that's later than
+# all that the session did: the last prompt or message, the end of its last turn,
+# and the last change of Claude Code's record of it. The times are cut to whole
+# seconds, and one may have been rounded up, so equal seconds keep the session,
+# and so does the next one. WAY is what somebody can do about it.
 after() {
   # shellcheck disable=SC2016
-  word jq -nr --arg a "$1" --arg b "$told" "$jq_time"'
-    if ($a | t) > ($b | t) then "yes" else "no" end' ||
+  word jq -nr --arg a "$1" --arg b "$told" --arg c "$active" --arg d "$rec_time" "$jq_time"'
+    ($a | t) as $at | if $at > now then error("odd") elif $at > ([$b, $c, $d | t] | max) + 1 then "yes" else "no" end' ||
     unsure "a recorded time can't be read"
-  [ "$out" = yes ]
+  [ "$out" = yes ] || unfinished "something happened after $2: read the last report, stop it, then $3"
+}
+
+# job_files ID: its job folder, in $job, can be opened, and the files that record
+# what the session did are there. A file that's missing keeps the session: a
+# stopped session normally has all three.
+job_files() {
+  job=$HOME/.claude/jobs/$(printf '%.8s' "$1")
+  # A folder that can't be opened isn't one that's missing.
+  for f in "$HOME/.claude" "$HOME/.claude/jobs" "$job"; do
+    [ ! -e "$f" ] || [ -x "$f" ] || unsure "its job folder can't be read"
+  done
+  for f in "$job/state.json" "$job/timeline.jsonl" ".niwa/sessions/$1.json"; do
+    [ -f "$f" ] && [ ! -L "$f" ] || unsure "its ${f##*/} is missing, so this never removes it; clean it up by hand"
+  done
+}
+
+# nothing_open ID: Claude Code's record of the session shows nothing that waits for
+# a person. A session with something open stays, whatever was said about it. Leaves
+# in $rec_state "done" or "other", and in $rec_time when the record last changed.
+# That's updatedAt, not the file's own time: the file is written again at times
+# without a change.
+nothing_open() {
+  job_files "$1"
+  # shellcheck disable=SC2016
+  word jq -rs "$jq_time"'
+    def text: if type == "string" and . != "" then . else error("odd") end;
+    if length != 1 then error("odd") else .[0] end
+    | (.state | text) as $state | (.tempo | text) as $tempo
+    | if (.updatedAt | t) > now then error("odd") else . end
+    | if $state == "blocked" or $tempo == "blocked" or any(.needs, .needsAsk, .block; IN(null, false, "", [], {}) | not) then "open"
+      elif $state == "done" then "done \(.updatedAt)" else "other \(.updatedAt)" end' "$job/state.json" ||
+    unsure "its job folder can't be read: state.json isn't as expected"
+  [ "$out" != open ] || unfinished "its last turn ended with something open for a person; answer it, or clean the session up by hand"
+  rec_state=${out%% *}
+  rec_time=${out#* }
+  # A stop can clear the question from state.json. The timeline still ends with it:
+  # a stop writes no entry there, and work after an answer does.
+  # shellcheck disable=SC2016
+  word jq -Rnr '[inputs] | if length == 0 then error("odd") else .[-1] | fromjson end
+    | if type == "object" and (.state | type) == "string" and .state != "" then .state else error("odd") end
+    | if . == "blocked" then . else "other" end' "$job/timeline.jsonl" ||
+    unsure "its job folder can't be read: timeline.jsonl isn't as expected"
+  [ "$out" != blocked ] ||
+    unfinished "it stood at a question when it was stopped: wake it, answer, let the turn end, then stop it and record finished"
+}
+
+# ended_well: for the line automatic only, where nobody's word says that nothing is
+# open. Claude Code's record has to show it, and all three of these hold:
+#   - both of its files say that the last turn ended as done;
+#   - state.json changed after the end of that turn, so it isn't about an earlier one;
+#   - nothing was open since the last prompt. When that prompt lies too far back in
+#     the transcript, $told is the turn's own end, and this can't be told.
+ended_well() {
+  # shellcheck disable=SC2016
+  word jq -rs --arg s "$rec_state" --arg r "$rec_time" --arg a "$active" --arg p "$told" "$jq_time"'
+    if length == 0 or any(.[]; type != "object" or (.state | type) != "string") then error("odd") else . end
+    | (.[-1].state == "done" and $s == "done") as $done
+    | (($r | t) > ($a | t)) as $new
+    | ($p != $a and all(.[] | select(.state == "blocked") | .at | t; . < ($p | t))) as $clear
+    | if $done and $new and $clear then "yes" else "no" end' "$job/timeline.jsonl" ||
+    unsure "its job folder can't be read: timeline.jsonl isn't as expected"
+  [ "$out" = yes ] ||
+    unfinished "nobody called it finished, and Claude Code's record doesn't show that its last turn ended with nothing open"
 }
 
 # --- Is the work recorded as finished? ---
@@ -591,7 +692,7 @@ said_finished() {
   none) return 1 ;;
   "keep "*) asked_to_keep "${out#keep }" ;;
   esac
-  after "$out" || unfinished "it was given more to do after it was called finished"
+  after "$out" "it was called finished" "record finished again"
 }
 
 # asked_to_keep TIME: names who asked for it. When that session is gone, only a
@@ -708,7 +809,7 @@ request_closed() {
     ! own_request "$file" || continue
     word jq -rs '[.[] | select(.type? == "request.closed") | .timestamp] | last // error("none")' "$file" ||
       unsure "koto doesn't say when this session's request was closed"
-    after "$out" || unfinished "it was given more to do after its koto request was closed"
+    after "$out" "its koto request was closed" "record finished"
     closed=yes
   done <"$tmp/files"
   [ "$looked" = "$hits" ] || unsure "koto's requests can't be searched"
@@ -751,16 +852,10 @@ own_request() {
 
 # quiet ID: the files that record what the session did have been unchanged for
 # $quiet_minutes minutes, so that a scheduled copy of these files can finish. A
-# removal deletes them. A file that's missing keeps the session: a stopped
-# session normally has all three. So does a time that lies ahead.
+# removal deletes them. A time that lies ahead keeps the session.
 quiet() {
-  job=$HOME/.claude/jobs/$(printf '%.8s' "$1")
-  # A folder that can't be opened isn't one that's missing.
-  for f in "$HOME/.claude" "$HOME/.claude/jobs" "$job"; do
-    [ ! -e "$f" ] || [ -x "$f" ] || unsure "its job folder can't be read"
-  done
+  job_files "$1"
   for f in "$job/state.json" "$job/timeline.jsonl" ".niwa/sessions/$1.json"; do
-    [ -f "$f" ] && [ ! -L "$f" ] || unsure "its ${f##*/} is missing, so this never removes it; clean it up by hand"
     # Linux's stat, then macOS's. Each refuses the other's options.
     word stat -c %Y "$f" || word stat -f %m "$f" || unsure "when its files last changed can't be read"
     case $out in '' | *[!0-9]* | ???????????*) unsure "when its files last changed can't be read" ;; esac
@@ -1048,16 +1143,9 @@ koto_is_new() {
   has=${has%% (*}
   old=${has%%-*}
   plain_version "$old" || unsure "koto's version can't be read"
-  old=$old.
-  new=$koto_needs.
-  while [ -n "$new" ]; do
-    [ "${old%%.*}" -le "${new%%.*}" ] || return 0
-    [ "${old%%.*}" -ge "${new%%.*}" ] || too_old
-    old=${old#*.}
-    new=${new#*.}
-  done
+  ! older "$old" "$koto_needs" || too_old
   # Something behind the numbers, such as -rc.1, comes before the release.
-  [ "$has" = "$koto_needs" ] || too_old
+  if [ "$has" != "$old" ] && ! older "$koto_needs" "$old"; then too_old; fi
 }
 too_old() {
   kept "finished, but removing it needs koto $koto_needs or later, and this machine has $has"
@@ -1212,6 +1300,7 @@ check() {
   *) unsure "the end of the session's transcript can't be read" ;;
   esac
   [ "$waiting" = 0 ] || unfinished "a message to it was still waiting when it stopped"
+  nothing_open "$id"
 
   ended_runs=
   undecided=
@@ -1222,6 +1311,7 @@ check() {
   elif request_closed "$id"; then
     how="its koto request is closed"
   elif [ -n "$auto" ]; then
+    ended_well
     [ -r "${0%/*}/automatic.sh" ] || unsure "automatic.sh isn't beside this script"
     # A file that was cut off would leave out a check.
     [ "$(tail -n 1 "${0%/*}/automatic.sh")" = "# The end of automatic.sh." ] || unsure "automatic.sh isn't whole"
