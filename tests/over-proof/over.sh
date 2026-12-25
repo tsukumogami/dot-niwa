@@ -789,13 +789,19 @@ nothing_mounted() {
   # tab, a line end and a backslash in it as three octal digits.
   # shellcheck disable=SC2016
   word jq -Rrs --arg a "$real_inst" --arg b "$out" '
+    # The path inside FOLDER, or the whole one if nothing is left of it.
+    def rest($folder): .[($folder | length) + 1:] as $rest | if $rest == "" then . else $rest end;
     if endswith("\n") then .[:-1] | split("\n") else error("odd") end
     | map(split(" ")[4] // "" | if startswith("/") then . else error("odd") end
         | gsub("\\\\(?<o>[0-7]{3})"; [.o | explode | map(. - 48) | .[0] * 64 + .[1] * 8 + .[2]] | implode))
-    | map(select(. == $a or . == $b or startswith($a + "/") or startswith($b + "/")))
-    | .[0] // "none" | gsub("[[:cntrl:]]"; "?") | .[:140]' /proc/self/mountinfo ||
+    | map(if . == $a then "unmount its instance, which is a mounted folder"
+        elif . == $b then "unmount its job folder, which is a mounted folder"
+        elif startswith($a + "/") then "unmount what is mounted in its instance at \(rest($a))"
+        elif startswith($b + "/") then "unmount what is mounted in its job folder at \(rest($b))"
+        else empty end)
+    | .[0] // "none" | gsub("[[:cntrl:]]"; "?") | .[:170]' /proc/self/mountinfo ||
     unsure "the list of what's mounted on this machine can't be read"
-  [ "$out" = none ] || kept "something is mounted at $out; unmount it first"
+  [ "$out" = none ] || kept "$out"
 }
 # real_path FOLDER: where it really is, with no link in it.
 real_path() { cd -P "$1" >/dev/null && pwd -P; }
@@ -920,7 +926,10 @@ none_deeper() {
         case $clone in */*/*/* | /.*/* | */..* | */. | */./*) ;; *) continue ;; esac
       fi
     fi
-    unsure "a repository in its instance lies deeper than this looks, or is a part of another: ${g%/.git}"
+    # niwa keeps 200 characters of a reason, so only the path in the instance.
+    g=${g%/.git}
+    known=${g#"$inst"/}
+    unsure "a repository in its instance lies deeper than this looks, or is a part of another: ${known:-$g}"
   done <"$tmp/gits"
   [ "$g" = "$end" ] || unsure "its instance can't all be searched for repositories"
 }
