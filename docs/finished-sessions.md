@@ -77,7 +77,8 @@ keep worker_two
   Write the exact name, one session on each line. The keep list wins over
   everything, and it counts with `off` too. The scripts open neither the
   transcript of such a session nor its job folder or its instance, only niwa's
-  own records of it, and what says where a koto run was copied from. That's a
+  own records of it, and in each koto run on the machine, whether it's noted as
+  this session's, and what says where it was copied from. The second is a
   small file, `ctx/koto/imported-from`, which is looked for in every koto run on
   the machine, those of kept sessions included, and the import's line in the log
   of a run that has it. The scripts read only where such a run came from: the
@@ -88,18 +89,23 @@ keep worker_two
   machine. See [koto's store settings](#kotos-store-settings).
 - `automatic`, on a line of its own, lets a session count as finished without
   anybody's word. See [the automatic rule](#the-automatic-rule). It stays off
-  until both of these are done:
+  until all of these are done:
   1. Every manager on the machine has gone through its resting workers, and has
      recorded its keep word for each one that still owes something. That goes on
      for as long as `automatic` is on. See
      [workers that still owe something](#workers-that-still-owe-something).
   2. The director has read a fresh listing with the keep list in place.
+  3. The clean-up also looks into koto's journal for runs outside the instance.
+     It doesn't yet, so this line stays off on every machine. See
+     [the limits](#limits).
 
 ### When the file can't be used
 
 If the file can't be read, or holds a line that isn't one of these, nothing is
-removed, **not by hand either**: `niwa cleanup`, `niwa destroy` and `niwa retire`
-keep the instance. The reason names the file and what's wrong with it:
+removed, **not by hand either**: `niwa cleanup`, `niwa destroy`, `niwa reset` and
+`niwa retire` keep the instance. Only `--force` with destroy or reset goes past
+this check, and past all the others too, so correct the file instead. The reason
+names the file and what's wrong with it:
 
 ```
 couldn't check: ~/.config/tsukumogami/remove-finished-sessions can't be used: line 3 isn't one that belongs there
@@ -112,7 +118,8 @@ answer, run `niwa apply` in the workspace so that it gets its files back.
 
 A removal by hand looks only at the form of the lines. A name on the keep list
 doesn't hold it, whether that session still exists or is the one being removed.
-A machine without the file removes by hand as it did before there was one.
+A machine without the file removes by hand as it did before there was one, as
+long as `over.sh` is there.
 
 To switch it off, write `off` in the first line. Without the file it's off as
 well, but deleting it throws the keep list away.
@@ -203,7 +210,8 @@ The token and the two keys of koto's shared store are on the list
 value, and runs the command without the others. An older niwa doesn't know that
 list. It warns about it and passes none of them, so the clean-up removes as
 little as without a token, and on a machine whose koto uses a shared store,
-removals by hand keep every instance that had a koto run.
+removals by hand keep nearly every instance: koto's own record of a session is
+enough for that.
 
 ### A name on the keep list that no session has
 
@@ -271,9 +279,10 @@ looks again whether koto now shows the word, and says so if it doesn't. A line
 `keep <name>` in the switch file does the same as `--keep` for every session,
 but only on that machine, and only the director or a person writes there.
 
-The word "finished" isn't enough while a koto run of the worker is open. End the run, or give it up with `koto cancel <run>`. Before you call a
-worker finished, make sure that it has no open run in its job folder either: that
-one keeps it too.
+The word "finished" isn't enough while a koto run of the worker is open in its
+instance or its job folder. End the run, or give it up with `koto cancel <run>`.
+An open run anywhere else mostly isn't seen. So before you call a worker
+finished, make sure that its runs outside the instance are ended or cancelled.
 
 ### Workers that still owe something
 
@@ -324,9 +333,12 @@ A session is removed only if all of this was read and holds:
      opened one, it doesn't count as finished this way;
    - with `automatic` on, the rule below.
 5. No koto run in its instance or its job folder is open, and none in the
-   instance was brought here from another machine. A run that the session holds
-   anywhere else keeps it, ended or not, because the scripts don't look into
-   that one.
+   instance was brought here from another machine. An ended run in the job
+   folder normally doesn't keep the session. A run anywhere else keeps it, ended
+   or not, if koto noted that the session holds it. If that run is done, a
+   manager removes the session with `niwa cleanup <name>`, from its own session.
+   Newer versions of koto don't note it, so such a run mostly isn't seen; see
+   [the limits](#limits).
    No koto run on this machine is a copy of one of them either, or was imported
    from the session's instance. If a file that says where a run was copied from
    can't be read, no session is removed, and the listing names that file.
@@ -337,8 +349,10 @@ A session is removed only if all of this was read and holds:
    doesn't know a clone's default branch, the session stays. It stays as well if
    one of these is in its instance, because the scripts don't look into it:
    - a clone more than two folders deep, a clone inside a hidden folder, or a
-     submodule.
-     A worktree of one of the instance's own clones is fine, wherever it is;
+     submodule. A worktree of one of the instance's own clones is fine there,
+     below `.niwa/worktrees` for example;
+   - a worktree in a place where a clone would be looked into, directly beside
+     its clone for example;
    - a clone with a remote other than `origin`, with more than one address, or
      with a branch that's sent to an address of its own;
    - a clone without any remote.
@@ -573,6 +587,17 @@ removes by hand goes without a copy, as before.
 - **A program that works outside the instance** doesn't keep a session, even if
   it has one of the instance's files open or works in the job folder. It isn't
   ended.
+- **A koto run opened outside the instance and the job folder** mostly isn't
+  seen, because koto doesn't note whose it is. The session can go while such a
+  run is still open. The run's own log and its folder stay. So end or cancel it
+  before you call the worker finished. With `automatic` nobody would have said
+  anything about the session, so that line has to wait until this is looked at.
+- **A slow shared store** keeps sessions. The check right before a removal gives
+  up after 14 seconds, and the session stays until a later pass.
+- **A bare repository in the instance** isn't looked into, so an open pull
+  request of one of its branches isn't seen. The same goes for a second remote or
+  address that git takes from an included file, from `config.worktree` or from
+  `pushInsteadOf`.
 - **Some open pull requests aren't seen.** Pull requests are looked up by the
   names of the branches in the instance's clones. One isn't found if its branch
   was deleted there, or was pushed under another name without git's record of

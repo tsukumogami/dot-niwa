@@ -63,7 +63,11 @@ store=shared
 case "$1 $2" in
 "session origin") n=origin; [ -e "$f/$n.$3" ] && n=$n.$3 ;;
 "session dir") printf '%s\n' "$f/$3"; exit 0 ;;
-"session needed") n=needed; case $3 in */.claude/jobs/*) [ -e "$f/needed.job" ] && n=needed.job ;; esac ;;
+"session needed")
+  [ -d "$3" ] || { echo "can't decide: the path can't be resolved: No such file or directory (os error 2)"; exit 2; }
+  n=needed
+  case $3 in */.claude/jobs/*) [ -e "$f/needed.job" ] && n=needed.job ;; esac
+  ;;
 "config get") n=backend ;;
 "decisions list") n=word ;;
 "decisions open") n=questions; [ -e "$f/$n.$4" ] && n=$n.$4 ;;
@@ -983,7 +987,7 @@ EOF
     mode_case "$m" "koto can't say whether a run in its job folder is open" 2 "$unsure koto can't say whether a run in its job folder" \
       'echo 2 >"$fake/needed.job.rc"; echo "not needed" >"$fake/needed.job"'
     mode_case "$m" "koto says nothing about its job folder" 2 "$unsure koto can't say whether a run in its job folder" ': >"$fake/needed.job"'
-    mode_case "$m" "a run it holds somewhere else" 2 "$unsure it holds the koto run r9 outside its instance" "held r9 $W"
+    mode_case "$m" "a run it holds somewhere else" 2 "$unsure it holds the koto run r9 outside its instance, and that isn't looked into; if it's done, run: niwa cleanup worker_one" "held r9 $W"
     mode_case "$m" "a closed request, and a run it holds somewhere else" 2 "$unsure it holds the koto run r9 outside its instance" "request closed; held r9 $W"
     mode_case "$m" "a run that another session holds" 0 "finished:" "held r9 $M"
     mode_case "$m" "a run it holds in its instance" 0 "finished:" "auto; held r1 $W"
@@ -1007,6 +1011,10 @@ EOF
     mode_case "$m" "no state.json" 2 "$unsure its state.json is missing, so this never removes it; clean it up by hand" 'rm "$state"'
     mode_case "$m" "no timeline.jsonl" 2 "$unsure its timeline.jsonl is missing, so this never removes it; clean it up by hand" 'rm "$timeline"'
     mode_case "$m" "no job folder" 2 "$unsure its state.json is missing, so this never removes it; clean it up by hand" 'rm -r "$home/.claude/jobs"'
+    mode_case "$m" "only its own job folder is gone" 2 "$unsure its state.json is missing, so this never removes it; clean it up by hand" 'rm -r "$home/.claude/jobs/11111111"'
+    for f in .claude/jobs .claude/jobs/11111111; do
+      mode_case "$m" "$f can't be opened" 2 "$unsure its job folder can't be read" 'chmod 000 "$home/$f"'
+    done
     mode_case "$m" "no stat" 2 "$unsure when its files last changed" 'without stat'
     mode_case "$m" "stat fails" 2 "$unsure when its files last changed" 'its_stat "exit 1"'
     mode_case "$m" "stat prints nothing" 2 "$unsure when its files last changed" 'its_stat :'
@@ -2411,6 +2419,30 @@ decisions reverse anchor-$M d2 --in anchor-$M --reason it needn't stay any more"
 --keep|koto can't list it||can't say now whether it counts
 |a record is damaged|.decisions = [{status: "unreadable", id: "000000000002"}]|it does NOT count
 EOF
+  # The keep list knows no ids, so the advice names the instance's folder.
+  while IFS='|' read -r how by after says; do
+    name="finished: ${how:-the word} by ${by%%-*}, and the advice about the keep list"
+    start
+    [ -n "$how" ] || edit "$fake/word" '.decisions = []'
+    if [ -n "$after" ]; then jq "$after" "$fake/word" >"$fake/word.after"; else : >"$fake/word.after"; fi
+    # shellcheck disable=SC2086
+    run finished.sh $how "$by"
+    cases=$((cases + 1))
+    [ "$rc" = 1 ] && [ -z "$said" ] || fail "exit $rc, printed: $said"
+    grep -q "put $says on this machine's keep list" "$work/err" || fail "said: $(cat "$work/err")"
+  done <<EOF
+|$W|.|unit
+|worker_one|.|worker_one
+--undo|$W|.|unit
+--undo|$W||unit
+--undo|$W|.decisions = [{status: "unreadable", id: "000000000002"}]|unit
+EOF
+  name="finished: by its id, and the folder's name can't be read"
+  start
+  edit "$sess" '.instance_path = 3'
+  run finished.sh "$W"
+  cases=$((cases + 1))
+  [ "$rc" = 1 ] && [ -z "$said" ] && [ ! -e "$fake/writes" ] || fail "exit $rc, printed: $said"
   name="finished: --keep, and one of koto's records is damaged"
   start
   jq "$kept"' | .decisions += [{status: "unreadable", id: "000000000009"}]' "$fake/word" >"$fake/word.after"
@@ -3137,7 +3169,8 @@ if [ "${2-}" = koto ]; then
 fi
 name="no script calls a koto command that deletes or ends something"
 cases=$((cases + 1))
-! grep -vhE '^ *#' "$scripts"/*.sh | grep -E 'cleanup|[^-]prune|cancel' || fail "see above"
+# One reason tells a person to run niwa's own cleanup; only those words are left out.
+! grep -vhE '^ *#' "$scripts"/*.sh | sed "s/; if it's done, run: niwa cleanup \\\${sname:-\\\$1}\"\$//" | grep -E 'cleanup|[^-]prune|cancel' || fail "see above"
 suite
 if [ -z "$(sh -c 'echo "${BASH_VERSION-}"')" ]; then
   shell=$(command -v bash)
