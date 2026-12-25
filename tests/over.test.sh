@@ -6,6 +6,7 @@
 #
 #   bash tests/over.test.sh [folder with the scripts]
 #   bash tests/over.test.sh <folder with the scripts> sweep
+#   bash tests/over.test.sh <folder with the scripts> koto <a real koto>
 #
 # Every case starts from the same finished session, which over.sh calls over,
 # and changes one fact. koto and gh are stand-ins, the home folder and
@@ -192,14 +193,17 @@ edit() {
   shift 2
   jq "$@" "$q" "$f" >"$work/edited" && cat "$work/edited" >"$f"
 }
-# request STATE [FILTER]: a koto request the worker answered, in place of the
-# manager's word. The shape is that of `koto request get`.
+# request STATE [FILTER]: a koto request that the manager's run `lead` opened and
+# the worker answered, in place of the manager's word. The shape is that of
+# `koto request get`.
 request() {
   jq -nc --arg m "anchor-$M" '{v: 1, session: $m, decisions: []}' >"$fake/word"
-  mkdir -p "$home/.koto/requests/r1"
+  mkdir -p "$home/.koto/requests/r1" "$home/.koto/sessions/lead"
+  echo '{"workflow":"lead"}' >"$home/.koto/sessions/lead/koto-lead.state.jsonl"
   printf '{"type":"request.leg_bound","harness_id":"%s"}\n{"type":"request.leg_result","timestamp":"2026-01-02T11:00:00Z","payload":{"leg_name":"work"}}\n{"type":"request.closed","timestamp":"2026-01-02T12:00:00Z"}\n' "$W" \
     >"$home/.koto/requests/r1/request.jsonl"
   jq -nc --arg w "$W" --arg s "$1" '{request_id: "r1", request_state: $s,
+    requested_by: "lead", coordinator_of_record: "lead",
     close_disposition: (if $s == "closed" then "all_resolved" else null end),
     leg_counts: {total: 1, open: 0, resolved: 1, abandoned: 0}, revision: 4,
     legs: {work: {name: "work", declaration: {role: "work"}, disposition: "resolved", bound_child: "r1", attach: "self",
@@ -223,7 +227,7 @@ run() {
   fi
   said=$(cd "$root" && env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
     NIWA_REMOVE_STEP="${step-reap}" NIWA_REMOVE_SESSIONS_ENDED="${ended-}" CLAUDE_CODE_SESSION_ID="${me-$M}" \
-    GH_TOKEN="${token-}" KOTO_HOME="${koto_home-}" \
+    "${token_name-GH_TOKEN}=${token-made-up}" GH_HOST="${gh_host-}" KOTO_HOME="${koto_home-}" \
     "$shell" ".niwa/answers/$s" "$@" 2>"$work/err"
     exit $?)
   rc=$?
@@ -254,7 +258,7 @@ pass() {
   echo "$W" >"$work/case/ids.unit"
   touch -t 202601021100 "$state" "$timeline" "$sess"
   printf '%s\n' "${then-}" >"$work/case/then"
-  (cd "$root" && env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_STEP=reap "$shell" -c '
+  (cd "$root" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_STEP=reap "$shell" -c '
     shell=$1
     shift
     for u in "$@"; do
@@ -491,7 +495,7 @@ suite() {
       path=$work/min
       [ "$(id -u)" = 0 ] || chmod 000 "$script" "$inst" "${notes%/tmp}"
       find "$work/case" -print 2>/dev/null | sort >"$work/before"
-      said=$(cd "$root" && env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
+      said=$(cd "$root" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
         "$(command -v "$shell")" .niwa/answers/over.sh "$m" 2>"$work/err")
       rc=$?
       last=$said
@@ -832,6 +836,59 @@ EOF
   over "a request in another shape" 2 "$unsure" 'request closed ".legs = [.legs.work]"'
   over "a request it gave up" 2 "$not" 'request closed ".legs.work.disposition = \"abandoned\""'
   over "a refused result" 2 "$not" 'request closed ".legs.work.result_source = \"refused\""'
+  # --- Whose word a closed request is ---
+  # by FIELD NAME: the request says that this run opened it, or answers for it.
+  by() { edit "$fake/request" ".$1 = \"$2\""; }
+  # closer NAME: whoever closed it gave this name.
+  closer() { edit_lines "$home/.koto/requests/r1/request.jsonl" "if .type == \"request.closed\" then .payload = {disposition: \"all_resolved\", issued_by: \"$1\"} else . end"; }
+  edit_lines() { jq -c "$2" "$1" >"$work/lines" && cat "$work/lines" >"$1"; }
+  # second: its instance has a second session, as after a resume.
+  second() {
+    jq --arg i "$C" '.session_id = $i | .dispatch_id = $i | .session_name = "worker_second"' "$sess" >"$root/.niwa/sessions/$C.json"
+    jq --arg i "$C" '.session_id = $i | .dispatch_id = $i | .session_name = "worker_second"' "$launch" >"$root/.niwa-launch/$C.json"
+    jq -c --arg i "$C" '.session_id = $i' "$root/.niwa-lineage/$D.json" >"$root/.niwa-lineage/$C.json"
+    ids="$W $C"
+  }
+  mine='{ request closed; edit "$fake/runs" ".sessions += [{id: \"r1\"}]"; runlog r1 x "done" "{}"; }'
+  itself="its koto request itself, and nobody else called it finished"
+  for m in over late last; do
+    mode_case "$m" "its manager opened the request and closed it" 0 "finished: its koto request is closed" "$mine"
+    mode_case "$m" "its manager opened the request, and gave a name when closing it" 0 "finished: its koto request is closed" "$mine; closer lead"
+    mode_case "$m" "its manager's session opened the request" 0 "finished: its koto request is closed" \
+      "$mine; "'by requested_by "anchor-$M"; mkdir "$home/.koto/sessions/anchor-$M"; echo "{}" >"$home/.koto/sessions/anchor-$M/koto-anchor-$M.state.jsonl"'
+    mode_case "$m" "one of its own runs opened the request" 2 "$not it opened $itself" "$mine; by requested_by r1"
+    mode_case "$m" "one of its own runs answers for the request" 2 "$not it opened $itself" "$mine; by coordinator_of_record r1"
+    mode_case "$m" "it opened the request itself" 2 "$not it opened $itself" "$mine; "'by requested_by "anchor-$W"'
+    mode_case "$m" "it opened the request itself, under its plain id" 2 "$not it opened $itself" "$mine; "'by requested_by "$W"'
+    mode_case "$m" "another session in its instance opened the request" 2 "$not it opened $itself" "$mine; "'by requested_by anchor-x'
+    mode_case "$m" "a run of its own in another folder opened the request" 2 "$not it opened $itself" \
+      "$mine; "'mkdir -p "$home/.koto/sessions/lead/ctx/koto/links/held-by"; echo "{}" >"$home/.koto/sessions/lead/ctx/koto/links/held-by/anchor-$W"'
+    mode_case "$m" "a run of the instance's other session opened the request, in another folder" 2 "$not it opened $itself" \
+      "$mine; "'second; mkdir -p "$home/.koto/sessions/lead/ctx/koto/links/held-by"; echo "{}" >"$home/.koto/sessions/lead/ctx/koto/links/held-by/anchor-$C"'
+    mode_case "$m" "its manager's run says who holds it" 0 "finished:" \
+      "$mine; "'mkdir -p "$home/.koto/sessions/lead/ctx/koto/links/held-by"; echo "{}" >"$home/.koto/sessions/lead/ctx/koto/links/held-by/anchor-$M"'
+    mode_case "$m" "one of its own runs closed the request" 2 "$not it closed $itself" "$mine; closer r1"
+    mode_case "$m" "it closed the request itself" 2 "$not it closed $itself" "$mine; "'closer "anchor-$W"'
+    mode_case "$m" "the run that opened the request is gone" 2 "$not it can't be told who opened its koto request, and nobody else called it finished" \
+      "$mine; "'rm -r "$home/.koto/sessions/lead"'
+    mode_case "$m" "a name that's no run opened the request" 2 "$not it can't be told who opened its koto request" "$mine; by requested_by 'a person'"
+    mode_case "$m" "a path opened the request" 2 "$not it can't be told who opened its koto request" "$mine; by requested_by ../sessions/lead"
+    for f in requested_by coordinator_of_record; do
+      mode_case "$m" "the request doesn't say $f" 2 "$unsure koto can't read one of this session's requests" "$mine; "'edit "$fake/request" "del(.$f)"'
+    done
+    mode_case "$m" "koto fails at the runs, with a closed request" 2 "$unsure koto can't list the runs" "$mine; "'echo 1 >"$fake/runs.rc"'
+    # The manager's word counts whoever opened the request, and so does the
+    # automatic rule.
+    mode_case "$m" "it opened the request itself, and its manager called it finished" 0 "finished: the session that started it says so" \
+      'cat "$fake/word" >"$work/word"; '"$mine; "'by requested_by r1; cat "$work/word" >"$fake/word"'
+    mode_case "$m" "it opened the request itself, and automatic is on" 0 "finished: its koto runs ended, and its pull request was merged" \
+      'request closed; auto; by requested_by r1'
+  done
+  # A second request that somebody else closed doesn't make up for its own.
+  over "one request of its own and one of its manager's" 2 "$not it opened $itself" \
+    "$mine; "'mkdir "$home/.koto/requests/r2"; cp "$home/.koto/requests/r1/request.jsonl" "$home/.koto/requests/r2/"
+     jq -c ".requested_by = \"r1\"" "$fake/request" >"$fake/request.r2"'
+
   over "a request that only mentions it" 2 "$not nobody" 'request closed ".legs.work.bound_by = null | .legs.work.promoted_by = null"'
   over "a request without a closing time" 2 "$unsure" 'request closed; echo "{\"id\":\"$W\"}" >"$home/.koto/requests/r1/request.jsonl"'
   over "grep warns while it searches the requests" 2 "$unsure koto's requests can't be searched" \
@@ -944,11 +1001,18 @@ EOF
     request) request closed ;;
     esac
   }
-  # copy NAME RUN: a koto run by that name, which says that it's a copy of RUN.
+  # copy NAME RUN [FOLDER...]: a koto run by that name, which says that it's a
+  # copy of RUN, imported from each of these folders in turn.
   copy() {
     from=$home/.koto/sessions/$1/ctx/koto/imported-from
+    copylog=$home/.koto/sessions/$1/koto-$1.state.jsonl
     mkdir -p "${from%/*}"
     printf '{"from_session":"%s","from_session_id":"0000"}' "$2" >"$from"
+    shift 2
+    [ $# -gt 0 ] || set -- /elsewhere
+    echo '{"workflow":"a copy"}' >"$copylog"
+    for at in "$@"; do jq -nc --arg w "$at" '{type: "session_imported", payload: {from_workspace: $w, from_session: "q"}}' >>"$copylog"; done
+    echo "$later" >>"$copylog"
   }
   later='{"type":"variable_captured","payload":{"key":"BRANCH","value":"later"}}'
   copied="kept: a koto run is a copy of one of its runs, so it's kept"
@@ -960,6 +1024,10 @@ EOF
       mode_case "$m" "an imported run, ticked since: $route" 2 "$brought" \
         "one_run $route; "'{ echo "$imported"; cat "$log"; } >"$work/log"; cat "$work/log" >"$log"'
       mode_case "$m" "an imported run, written with a space: $route" 2 "$brought" "one_run $route; "'echo "{\"type\": \"session_imported\"}" >>"$log"'
+      mode_case "$m" "an imported run that was started over: $route" 2 "$brought" \
+        "one_run $route; "'{ echo "{\"workflow\":\"r1\",\"absorbed\":[{\"from\":\"\",\"kind\":\"imported\",\"name\":\"q1\"},{\"kind\":\"replaced\",\"name\":\"r1\"}]}"; cat "$log"; } >"$work/log"; cat "$work/log" >"$log"'
+      mode_case "$m" "a run that was started over, and never imported: $route" 0 "finished:" \
+        "one_run $route; "'{ echo "{\"workflow\":\"r1\",\"absorbed\":[{\"kind\":\"replaced\",\"name\":\"imported\"}]}"; cat "$log"; } >"$work/log"; cat "$work/log" >"$log"'
       mode_case "$m" "a run that only mentions an import: $route" 0 "finished:" \
         "one_run $route; "'jq -nc "{type: \"note\", payload: {text: \"\\\"type\\\":\\\"session_imported\\\"\"}}" >>"$log"'
       mode_case "$m" "an imported run under another one: $route" 2 "$brought" \
@@ -985,6 +1053,34 @@ EOF
       mode_case "$m" "a copy's file that isn't whole: '$bad'" 2 "$unsure can't read " 'one_run word; copy a q1; copy b q2; printf %s "$bad" >"$from"; copy c q3'
       case $last in *"/b/ctx/koto/imported-from") ;; *) fail "doesn't name the file: $last" ;; esac
     done
+    # A copy that kept the name took the run's place, so koto's list has it no
+    # more here. The folder it came from is in the copy's log.
+    mode_case "$m" "a copy with the same name, from its instance" 2 "$copied" 'one_run word; copy q1 q1 "$inst"'
+    mode_case "$m" "a copy with the same name, from a folder in its instance" 2 "$copied" 'one_run word; copy q1 q1 "$inst/public/alpha"'
+    mode_case "$m" "a copy with the same name, from a folder in it that's gone" 2 "$copied" 'one_run word; copy q1 q1 "$inst/gone/sub"'
+    mode_case "$m" "copies from folders whose names begin or end the same" 0 "finished:" \
+      'one_run word; copy q1 q1 "$inst-1"; copy q2 q2 "${inst}2/public"; copy q3 q3 "$root"; copy q4 q4 "/other$inst"; mkdir "$inst-1"'
+    mode_case "$m" "the second of three imports was from its instance" 2 "$copied" 'one_run word; copy a q1 /a "$inst" /b'
+    mode_case "$m" "the last of three copies came from its instance" 2 "$copied" 'one_run word; copy a q1; copy b q2; copy c q3 "$inst"'
+    mode_case "$m" "a copy from a link to its instance" 2 "$copied" 'one_run word; ln -s "$root" "$work/case/link"; copy a q1 "$work/case/link/unit/public"'
+    mode_case "$m" "a copy from a link to another folder" 0 "finished:" 'one_run word; ln -s "$home" "$work/case/link"; copy a q1 "$work/case/link"'
+    mode_case "$m" "a copy from a folder that's gone" 0 "finished:" 'one_run word; copy a q1 /nowhere/unit'
+    mode_case "$m" "its instance is reached through a link, and the copy names the real one" 2 "$copied" \
+      'one_run word; copy a q1 "$inst/gone"; mv "$root" "$work/case/real"; ln -s "$work/case/real" "$root"
+       copy a q1 "$work/case/real/unit/gone"'
+    mode_case "$m" "a copy's log is gone" 2 "$unsure can't read " 'one_run word; copy a q1; copy b q2; rm "$copylog"; copy c q3'
+    case $last in *"/b/koto-b.state.jsonl") ;; *) fail "doesn't name the file: $last" ;; esac
+    mode_case "$m" "a copy's log is a link" 2 "$unsure can't read " 'one_run word; copy b q2; mv "$copylog" "$work/log"; ln -s "$work/log" "$copylog"'
+    for bad in '' '{"type":"note"}' '{"type":"session_imported","payl' '{"type":"session_imported"}' '{"type":"session_imported","payload":{"from_workspace":""}}' \
+      '{"type":"session_imported","payload":{"from_workspace":null}}' '{"type":"session_imported","payload":{"from_workspace":"elsewhere"}}' \
+      '{"type":"session_imported","payload":{"from_workspace":"/a\nb"}}' '{"note":{"type":"session_imported"}}'; do
+      mode_case "$m" "a copy's log that doesn't say from where: '$bad'" 2 "$unsure can't read " 'one_run word; copy a q1; copy b q2; printf "%s\n" "$bad" >"$copylog"; copy c q3'
+      case $last in *"/b/koto-b.state.jsonl") ;; *) fail "doesn't name the file: $last" ;; esac
+    done
+    mode_case "$m" "one of a copy's two imports doesn't say from where" 2 "$unsure can't read " \
+      'one_run word; copy b q2; echo "{\"type\":\"session_imported\"}" >>"$copylog"'
+    mode_case "$m" "the temporary folder can't be written to" 2 "$unsure the temporary folder can't be written to" \
+      'one_run word; its mktemp "d=\$(\$real \"\$@\") && $tools/mkdir \"\$d/imported-from.end\" && echo \"\$d\""'
     mode_case "$m" "a copy's folder is a link" 2 "$copied" \
       'one_run word; copy other r1; mv "$home/.koto/sessions/other" "$work/case/other"; ln -s "$work/case/other" "$home/.koto/sessions/other"'
     mode_case "$m" "a copy's file is a link to nothing" 2 "$unsure can't read " 'one_run word; copy other r1; rm "$from"; ln -s "$work/case/gone" "$from"'
@@ -1546,7 +1642,7 @@ EOF
     name="over: stopped by $sig"
     start
     : >"$fake/word.hang"
-    (cd "$root" && exec env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" \
+    (cd "$root" && exec env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" \
       "$shell" .niwa/answers/over.sh >"$work/stopped" 2>/dev/null) &
     pid=$!
     sleep 1
@@ -1806,12 +1902,59 @@ EOF
         ;;
       esac
       [ "$s" = over.sh ] || [ "$how" = koto ] || [ -s "$fake/gh.calls" ] || fail "didn't ask GitHub"
-      if [ -e "$fake/gh.calls" ] && grep -v '^api graphql -f query=query{' "$fake/gh.calls"; then
+      if [ -e "$fake/gh.calls" ] && grep -v '^api graphql --hostname github.com -f query=query{' "$fake/gh.calls"; then
         fail "asked GitHub for something other than a read"
       fi
     done
   done
-  token=
+  unset token
+
+  # --- Without the workspace's token gh isn't started at all, in either place ---
+  missing="$unsure the workspace's token (GH_TOKEN) is missing, so GitHub isn't asked"
+  for how in unset empty github-token enterprise; do
+    for where in branches automatic; do
+      for s in "over.sh late" before-remove.sh; do
+        name="no token ($how), $where: $s"
+        start
+        [ "$where" = branches ] || { auto; waits_for "$five:human"; }
+        case $how in
+        unset) token_name=NOT_THE_TOKEN ;;
+        empty) token= ;;
+        github-token) token_name=GITHUB_TOKEN ;;
+        enterprise) token_name=GH_ENTERPRISE_TOKEN ;;
+        esac
+        # shellcheck disable=SC2086
+        run $s
+        unset token token_name
+        expect 2 "$missing"
+        [ ! -e "$fake/gh.calls" ] || fail "started gh: $(cat "$fake/gh.calls")"
+      done
+    done
+    name="no token ($how): the listing"
+    start
+    case $how in
+    unset) token_name=NOT_THE_TOKEN ;;
+    empty) token= ;;
+    github-token) token_name=GITHUB_TOKEN ;;
+    enterprise) token_name=GH_ENTERPRISE_TOKEN ;;
+    esac
+    run finished-list.sh
+    unset token token_name
+    cases=$((cases + 1))
+    case $said in *"keep worker_one: $missing"*) ;; *) fail "printed: $said" ;; esac
+    [ ! -e "$fake/gh.calls" ] || fail "started gh: $(cat "$fake/gh.calls")"
+  done
+  for where in branches automatic; do
+    name="with the token, $where: gh is asked, and at github.com whatever GH_HOST says"
+    start
+    [ "$where" = branches ] || auto
+    gh_host=other.example.com
+    run over.sh late
+    unset gh_host
+    expect 0 "finished:"
+    [ -s "$fake/gh.calls" ] || fail "didn't ask GitHub"
+    grep -v '^api graphql --hostname github.com -f ' "$fake/gh.calls" && fail "asked without naming the host"
+  done
 
   # --- before-remove.sh: what's copied ---
   name="before-remove: what's left out"
@@ -1995,7 +2138,7 @@ b.md"
   without cp
   printf '#!/bin/sh\nexec /bin/sleep 20\n' | standin "$work/min/cp"
   set -m
-  (cd "$root" && exec env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" \
+  (cd "$root" && exec env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" \
     NIWA_REMOVE_STEP=reap "$shell" .niwa/answers/before-remove.sh >"$work/stopped" 2>/dev/null) &
   pid=$!
   set +m
@@ -2286,7 +2429,7 @@ EOF
     : >"$fake/calls"
     mkdir -p "$work/scratch"
     state >"$work/before"
-    said=$(cd "$work" && env -i PATH="$path" HOME="$home" TMPDIR="$work/scratch" "$shell" "$work/own/finished-list.sh" --read-only "$root" 2>"$work/err")
+    said=$(cd "$work" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/scratch" "$shell" "$work/own/finished-list.sh" --read-only "$root" 2>"$work/err")
     rc=$?
     state >"$work/after"
     mv "$work/case/answers" "$root/.niwa/answers"
@@ -2339,6 +2482,22 @@ EOF
   run finished-list.sh
   cases=$((cases + 1))
   case $said in *"  keep worker_one: $named"*) ;; *) fail "printed: $said" ;; esac
+  start
+  name="finished-list: a request it opened itself"
+  request closed
+  by requested_by "anchor-$W"
+  run finished-list.sh
+  cases=$((cases + 1))
+  case $said in
+  *"Would go (0)"*"  keep worker_one: not finished: it opened its koto request itself, and nobody else called it finished"*) ;;
+  *) fail "printed: $said" ;;
+  esac
+  name="finished-list: the temporary folder can't be written to"
+  start
+  its mktemp "d=\$(\$real \"\$@\") && $tools/mkdir \"\$d/live\" && echo \"\$d\""
+  run finished-list.sh
+  refuses "the temporary folder can't be written to"
+  [ -z "$said" ] || fail "printed: $said"
   start
   name="finished-list: open questions and pull requests"
   for change in "$question" "$pull"; do
@@ -2710,9 +2869,18 @@ if [ "${2-}" = sweep ]; then
     sweep "a run that another one is a copy of" over.sh last 'for r in q1 r1 q2; do
       mkdir -p "$home/.koto/sessions/of-$r/ctx/koto"
       echo "{\"from_session\":\"$r\"}" >"$home/.koto/sessions/of-$r/ctx/koto/imported-from"
+      echo "{\"type\":\"session_imported\",\"payload\":{\"from_workspace\":\"/elsewhere\"}}" >"$home/.koto/sessions/of-$r/koto-of-$r.state.jsonl"
     done
     edit "$fake/runs" ".sessions += [{id: \"r1\"}]"
     runlog r1 x "done" "{}"' never
+    sweep "a copy that came from its instance" over.sh last 'for r in q1 q2 q3; do
+      mkdir -p "$home/.koto/sessions/$r/ctx/koto"
+      echo "{\"from_session\":\"$r\"}" >"$home/.koto/sessions/$r/ctx/koto/imported-from"
+      at=/elsewhere
+      [ "$r" != q2 ] || at=$inst/public
+      for w in /a "$at" /b; do echo "{\"type\":\"session_imported\",\"payload\":{\"from_workspace\":\"$w\"}}"; done >"$home/.koto/sessions/$r/koto-$r.state.jsonl"
+    done' never
+    sweep "a request it opened itself" over.sh over 'request closed; jq -c ".requested_by = \"anchor-$W\"" "$fake/request" >"$work/own-request"; cat "$work/own-request" >"$fake/request"' never
     sweep "the automatic rule, and a failed request" over.sh late \
       "auto; request closed '.legs.work.result.status = \"failure\"'; $others" never
   }
@@ -2721,6 +2889,113 @@ if [ "${2-}" = sweep ]; then
     exit 1
   fi
   echo "PASS: $cases cases"
+  exit 0
+fi
+# With a real koto in place of the stand-in, whose store is under the case's own
+# home: does koto write what the cases above assume?
+if [ "${2-}" = koto ]; then
+  koto=${3-}
+  case $koto in /*) ;; *) koto= ;; esac
+  [ -x "$koto" ] || {
+    echo "FAIL: name the real koto by its full path"
+    exit 1
+  }
+  shell=$(command -v sh)
+  # k ANCHOR FOLDER ARGS...: koto as that session calls it there.
+  k() {
+    local who=$1 at=$2
+    shift 2
+    (cd "$at" && env -i PATH="$tools" HOME="$home" KOTO_ANCHOR="anchor-$who" CLAUDE_CODE_SESSION_ID="$who" "$koto" "$@") >"$work/koto.out" 2>"$work/koto.err" || {
+      fail "koto $* ended with $?: $(cat "$work/koto.out" "$work/koto.err")"
+      return 1
+    }
+  }
+  # fresh: the finished session, whose manager and itself have only what koto
+  # wrote. The worker has the run `part`, and its manager the run `lead`.
+  fresh() {
+    start
+    rm -r "$home/.koto"
+    rm -f "$tools/koto"
+    mkdir "$work/case/manager"
+    path=$work/real:$tools
+    rm -rf "$work/real"
+    mkdir "$work/real"
+    ln -s "$koto" "$work/real/koto"
+    cp "$stand/gh" "$work/real/"
+    printf 'on\nkoto 0.0.1\n' >"$switch"
+    printf '%s\n' --- 'name: small' 'version: "1.0"' 'initial_state: one' 'states:' '  one:' '    accepts:' '      go:' \
+      '        type: enum' '        values: [stay, end]' '        required: true' '    transitions:' '      - target: done' \
+      '        when: {go: end}' '  done:' '    terminal: true' --- '' '## one' '' 'Say when.' '' '## done' '' 'Done.' >"$work/case/small.md"
+    k "$M" "$work/case/manager" session anchor open --harness-session "$M" --source startup
+    k "$W" "$inst" session anchor open --harness-session "$W" --source startup --dispatched-by "anchor-$M"
+    k "$M" "$work/case/manager" init lead --template "$work/case/small.md"
+  }
+  # asked RUN ANCHOR FOLDER: that run opens a request, and the worker answers it.
+  asked() {
+    k "$2" "$3" request create --role work --template small.md --inputs "{}" --requested-by "$1" --coordinator-of-record "$1"
+    req=$(jq -r '.request_id? // empty' "$work/koto.out" 2>/dev/null)
+    [ -n "$req" ] || req=$(tail -n 1 "$work/koto.out")
+    [ "$1" = part ] || k "$W" "$inst" init part --template "$work/case/small.md"
+    k "$W" "$inst" request attach "$req" work --session part
+    k "$W" "$inst" next part --with-data '{"go": "end"}' --no-cleanup
+  }
+  # says STATUS REASON: over.sh's answer.
+  says() {
+    rm -rf "$home/.local/state" # a no is remembered for the next pass
+    run over.sh over
+    expect "$1" "$2"
+    printf '%s: %s\n' "$name" "$last"
+  }
+  name="real koto: nobody said anything"
+  fresh
+  says 2 "not finished: nobody has recorded its work as finished"
+  name="real koto: its manager called it finished"
+  k "$M" "$work/case/manager" decisions record "anchor-$M" --kind judgment --outcome settled --subject "what=finished:$W"
+  says 0 "finished: the session that started it says so"
+  name="real koto: its manager's request, answered and still open"
+  fresh
+  asked lead "$M" "$work/case/manager"
+  says 2 "not finished: its koto request is still open"
+  name="real koto: its manager opened the request and closed it"
+  k "$M" "$work/case/manager" request close "$req"
+  says 0 "finished: its koto request is closed"
+  name="real koto: it closed its manager's request, and said so"
+  fresh
+  asked lead "$M" "$work/case/manager"
+  k "$W" "$inst" request close "$req" --issued-by part
+  says 2 "not finished: it closed its koto request itself, and nobody else called it finished"
+  name="real koto: its own run opened the request, answered it and closed it"
+  fresh
+  k "$W" "$inst" init mine --template "$work/case/small.md"
+  asked mine "$W" "$inst"
+  k "$W" "$inst" next mine --with-data '{"go": "end"}' --no-cleanup
+  k "$W" "$inst" request close "$req"
+  says 2 "not finished: it opened its koto request itself, and nobody else called it finished"
+  name="real koto: an imported run that was started over"
+  fresh
+  asked lead "$M" "$work/case/manager"
+  k "$M" "$work/case/manager" request close "$req"
+  says 0 "finished: its koto request is closed"
+  # Importing takes a shared store, so what an import writes is added by hand:
+  # its event, and the key that says what the run is a copy of.
+  k "$M" "$work/case/manager" init moved --template "$work/case/small.md"
+  log=$home/.koto/sessions/moved/koto-moved.state.jsonl
+  from='{"from_session":"source","from_session_id":"0000"}'
+  mkdir -p "$home/.koto/sessions/moved/ctx/koto"
+  printf '%s' "$from" >"$home/.koto/sessions/moved/ctx/koto/imported-from"
+  tail -n 1 "$log" | jq -c --argjson size "${#from}" '{seq: (.seq + 1), timestamp, type: "session_imported",
+      payload: {from_workspace: "/elsewhere", from_session: "source", from_session_id: "0000", machine_id: "m"}},
+    {seq: (.seq + 2), timestamp, type: "context_added", payload: {key: "koto/imported-from", hash: ("0" * 64), size: $size}}' >"$work/lines"
+  cat "$work/lines" >>"$log"
+  k "$W" "$inst" session replace moved --restart
+  k "$W" "$inst" next moved --with-data '{"go": "end"}' --no-cleanup
+  ! grep -q '"session_imported"' "$log" || fail "the log still has the import, so this case shows nothing"
+  says 2 "kept: one of its koto runs was brought here from another machine, so it's kept"
+  if [ "$fails" -gt 0 ]; then
+    echo "$fails failed of $cases"
+    exit 1
+  fi
+  echo "PASS: $cases cases with $("$koto" version)"
   exit 0
 fi
 name="no script calls a koto command that deletes or ends something"
