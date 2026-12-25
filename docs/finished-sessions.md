@@ -289,9 +289,10 @@ own copy instead.
 
 ## Calling a session finished
 
-The session that started a worker calls it finished, in this order: **send no more
-messages, read everything the worker wrote since you last answered it, stop the
-session, then record "finished".**
+The session that started a worker calls it finished, and from then on sends it no
+more messages. The order counts: **Read everything the worker wrote since you
+last answered it, stop the session, look once more, and only then record
+'finished' or close its request.**
 
 ```
 cd <workspace>
@@ -317,14 +318,15 @@ other way round, record it once more. When the word is undone, the listing says
 answer, stop it, then record finished again". If the word comes within a second or
 two of the stop, it doesn't count either; record it once more.
 
-**Read first.** If the worker wrote a question or left something undecided, answer
-it first. Don't stop the worker and don't record "finished": after a stop the
-scripts may not see the question any more. [Some questions](#limits) they never
-see. The last report alone isn't enough, because a question can stand in an
-earlier one. After the stop, look once more whether anything new came in while you
-were reading, and only then record. If the stop falls between the end of a turn and
-the moment when Claude Code notes the turn's question in its record, that record
-ends with `working`, and the scripts can't see the question.
+**Read first.** If the worker wrote a question or left something undecided,
+answer it first. Don't stop the worker, don't record "finished" and don't close
+its request: after a stop the scripts may not see the question any more. [Some
+questions](#limits) they never see. The last report alone isn't enough, because
+a question can stand in an earlier one. After the stop, look once more whether
+anything new came in while you were reading, and only then record or close. If
+the stop falls between the end of a turn and the moment when Claude Code notes
+the turn's question in its record, that record ends with `working`, and the
+scripts can't see the question.
 
 **Stop first, then record.** The word has to be later than everything the session
 did. Without the stop, Claude Code can change its own record of the session hours
@@ -382,7 +384,8 @@ With `on` alone, a worker counts as finished only after somebody else called it
 finished or closed its koto request as resolved. What was recorded or closed
 before the switch went on counts at once, so look at the sessions under "Would
 go" first. And don't close a request as resolved while the worker still owes
-something, or record your keep word first.
+something, or record your keep word first. Before closing one, keep to the order
+under [calling a session finished](#calling-a-session-finished).
 
 ## What counts as finished
 
@@ -695,6 +698,14 @@ removes by hand goes without a copy, as before.
   Claude Code sometimes records such a turn as `done`, with nothing open, and
   then these scripts can't tell it from finished work. What helps is that a
   manager says "finished" only after reading what the worker wrote.
+- **A question that Claude Code didn't get to note** isn't seen: the worker ended
+  its turn with it and was stopped before it was noted. That's so for the word
+  "finished" and for a closed koto request alike; with the second, the scripts say
+  "finished: its koto request is closed". The automatic rule by itself keeps such
+  a session, but the word and a closed request count with `automatic` on too. What
+  to do is the same for both: Read everything the worker wrote since you last
+  answered it, stop the session, look once more, and only then record 'finished'
+  or close its request.
 - **A question that nobody answered before the next turn** isn't seen any more
   once that turn has ended normally. A background program of the worker that ends
   can start such a turn, and so can a message from another session.
