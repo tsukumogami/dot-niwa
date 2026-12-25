@@ -259,7 +259,7 @@ merged_since() {
            else "merged:pullRequests(headRefName:\(.value[4] | @json),states:MERGED,first:20,"
              + "orderBy:{field:UPDATED_AT,direction:DESC}){nodes{state mergedAt headRefOid isCrossRepository}}" end) + "}") | join(" ")) + "}"' \
     "$tmp/ask" || unsure "its pull requests can't be looked up"
-  run gh api graphql -f "query=$out" || unsure "GitHub can't be asked about its pull requests"
+  ask_github "$out"
   # For a finished run, the pull request it named counts whenever it was merged.
   # For a blocked one, only a merge of its own last commit after it began does.
   # shellcheck disable=SC2016

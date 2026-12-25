@@ -394,14 +394,20 @@ last_prompt() {
   waiting=$out
 }
 
-# none_imported: no koto run in the instance was brought here from another
-# machine. Such a run keeps the session, whoever called it finished. Only this
-# machine's files are read.
-none_imported() {
+# list_runs: the koto runs in the instance, as koto lists them, in
+# $tmp/run-list. Only this machine's files are read.
+list_runs() {
   run env KOTO_SESSION_BACKEND=local koto session list --execution-dir "$inst" ||
     unsure "koto can't list the runs of this session"
-  # The names, and a dot after the last one: without it, some may be missing.
   mv "$tmp/out" "$tmp/run-list" || unsure "koto's list of this session's runs can't be read"
+}
+
+# none_imported: no koto run in the instance was brought here from another
+# machine. Such a run keeps the session, whoever called it finished. One that
+# was started over since says so only in the first line of its log.
+none_imported() {
+  list_runs
+  # The names, and a dot after the last one: without it, some may be missing.
   run jq -rs '
     if length != 1 or (.[0].sessions | type) != "array" then error("odd") else .[0].sessions end
     | (.[] | .id
@@ -413,7 +419,7 @@ none_imported() {
     log=${KOTO_HOME:-$HOME/.koto}/sessions/$name/koto-$name.state.jsonl
     [ -f "$log" ] && [ ! -L "$log" ] || unsure "the log of this session's koto run $name can't be read"
     # grep ends with 1 when it counts none, and then it still prints the 0.
-    run grep -cE '"type": ?"session_imported"' "$log" || [ "$rc" = 1 ] ||
+    run grep -cE '"type": ?"session_imported"|"kind": ?"imported"' "$log" || [ "$rc" = 1 ] ||
       unsure "the log of this session's koto run $name can't be read"
     line "$tmp/out" || unsure "the log of this session's koto run $name can't be read"
     [ "$out" = 0 ] ||
@@ -423,14 +429,15 @@ none_imported() {
 }
 
 # none_copied: no koto run on this machine says that it's a copy of one of this
-# session's runs. Only the copy says so, in a small file of its own, so that
-# file is looked for in every run, whoever's it is. Nothing but the name in it is
-# read, and that's never printed. One that can't be read may name this session.
-# Comes after none_imported, which leaves this session's runs in $tmp/run-list.
+# session's runs, or that it came from this instance. Only the copy says so, in a
+# small file of its own, so that file is looked for in every run, whoever's it
+# is. Only where the copy came from is read, the name and the folder, and that's
+# never printed. What can't be read may name this session. Comes after
+# none_imported, which leaves this session's runs in $tmp/run-list.
 none_copied() {
   # The file in $tmp comes last: without it, some may be missing.
   end=$tmp/imported-from.end
-  : >"$end"
+  { true >"$end"; } 2>/dev/null || unsure "the temporary folder can't be written to"
   run find -L "${KOTO_HOME:-$HOME/.koto}/sessions" "$end" -maxdepth 4 \
     \( -path '*/ctx/koto/imported-from' -o -name imported-from.end \) -print || {
     IFS= read -r why 2>/dev/null <"$tmp/err" || why=
@@ -446,6 +453,11 @@ none_copied() {
     unsure "it can't be read which koto runs are copies of others"
   }
   [ "$out" = no ] || kept "a koto run is a copy of one of its runs, so it's kept"
+  # A copy that kept the name took the run's place, so koto's list no longer has
+  # the run here. The folder it came from still says so.
+  word real_path "$inst" || unsure "its instance can't be opened"
+  real_inst=$out
+  for file; do came_from_here "${file%/ctx/koto/imported-from}"; done
 }
 # copied_from N FILE...: whether one of these N files names a run of this
 # session, as yes or no in $out. Fails if one of them can't be read.
@@ -458,6 +470,35 @@ copied_from() {
     | if any(.[]; .from_session | IN($list[0].sessions[].id)) then "yes" else "no" end' "$@" &&
     case $out in yes | no) ;; *) return 1 ;; esac
 }
+# came_from_here RUN: keeps the session if the koto run in this folder was
+# imported from the instance or a folder in it. Its log says from which, once
+# for each import.
+came_from_here() {
+  log=$1/koto-${1##*/}.state.jsonl
+  [ -f "$log" ] && [ ! -L "$log" ] || unsure "can't read $log"
+  word grep -cE '"type": ?"session_imported"' "$log" || unsure "can't read $log"
+  n=$out
+  run grep -E '"type": ?"session_imported"' "$log" || unsure "can't read $log"
+  mv "$tmp/out" "$tmp/imports" || unsure "can't read $log"
+  # The folders, and a dot after the last one: without it, some may be missing.
+  # shellcheck disable=SC2016
+  run jq -rs --argjson n "$n" '
+    if length != $n or any(.[]; .type != "session_imported" or (.payload.from_workspace | type) != "string") then error("odd") else . end
+    | (.[].payload.from_workspace | if startswith("/") and (test("[[:cntrl:]]") | not) then . else error("odd") end), "."' "$tmp/imports" ||
+    unsure "can't read $log"
+  mv "$tmp/out" "$tmp/folders" || unsure "can't read $log"
+  from=
+  while IFS= read -r from && [ "$from" != . ]; do
+    ! in_instance "$from" || kept "a koto run is a copy of one of its runs, so it's kept"
+    # A folder that's gone can only be compared as it was written down.
+    [ -d "$from" ] || continue
+    word real_path "$from" || unsure "can't open the folder named in $log"
+    ! in_instance "$out" || kept "a koto run is a copy of one of its runs, so it's kept"
+  done <"$tmp/folders"
+  [ "$from" = . ] || unsure "can't read $log"
+}
+# in_instance FOLDER: it's the instance or below it, by whole names.
+in_instance() { case $1/ in "$inst"/* | "$real_inst"/*) ;; *) return 1 ;; esac; }
 
 # after TIME: TIME is a UTC time, and later than the last prompt.
 after() {
@@ -527,7 +568,8 @@ asked_to_keep() {
 #
 # koto calls a part a success when its run was cancelled, paused or stopped
 # early too, so the end states that count are listed here. A request that was
-# closed as blocked, or given up after the work was done, doesn't count either.
+# closed as blocked, or given up after the work was done, doesn't count either,
+# and neither does one that only the session itself vouches for: see own_request.
 # It leaves the reason in $undecided, because automatic.sh may still find the
 # work merged. The same goes, only with the line automatic, for a request that
 # is still open although the session answered every part of its own with
@@ -560,6 +602,7 @@ request_closed() {
   read -r hits <"$tmp/files"
   [ -n "$hits" ] || unsure "koto's requests can't be searched"
   [ "$hits" != 0 ] || return 1
+  list_runs
   closed=
   undecided=
   file=
@@ -618,6 +661,7 @@ request_closed() {
       continue
       ;;
     esac
+    ! own_request "$file" || continue
     word jq -rs '[.[] | select(.type? == "request.closed") | .timestamp] | last // error("none")' "$file" ||
       unsure "koto doesn't say when this session's request was closed"
     after "$out" || unfinished "it was given more to do after its koto request was closed"
@@ -625,6 +669,40 @@ request_closed() {
   done <"$tmp/files"
   [ "$looked" = "$hits" ] || unsure "koto's requests can't be searched"
   [ -n "$closed" ] && [ -z "$undecided" ]
+}
+
+# own_request FILE: nobody but the session itself vouches for this closed
+# request, whose answer from koto is in $tmp/out: it opened the request, or
+# closed it, or nobody can say whose run opened it. Leaves the reason in
+# $undecided. koto records who closed one only if they gave their name.
+own_request() {
+  # shellcheck disable=SC2016
+  word jq -rs --arg ids "$ids" --slurpfile list "$tmp/run-list" '
+    (($list[0].sessions | map(.id)) + ([$ids | splits("[[:space:]]+") | ., "anchor-" + .])) as $own
+    | .[0] as $r | [.[1:][] | select(.type? == "request.closed") | .payload.issued_by? // empty] as $closers
+    | if any($r.requested_by, $r.coordinator_of_record; type != "string" or . == "") then error("odd")
+      elif any($r.requested_by, $r.coordinator_of_record; IN($own[])) then "opened"
+      elif any($closers[]; IN($own[])) then "closed"
+      elif $r.requested_by | test("^[A-Za-z0-9_-][A-Za-z0-9._-]*$") then "by " + $r.requested_by
+      else "unknown" end' "$tmp/out" "$1" || unsure "koto can't read one of this session's requests"
+  opener=${out#by }
+  case $out in
+  "by "*)
+    opener=${KOTO_HOME:-$HOME/.koto}/sessions/$opener
+    out=other
+    [ -f "$opener/koto-${opener##*/}.state.jsonl" ] || out=unknown
+    # koto notes in a run which session holds it, wherever the run is.
+    for own in $ids; do
+      [ ! -e "$opener/ctx/koto/links/held-by/anchor-$own" ] || out=opened
+    done
+    ;;
+  esac
+  case $out in
+  other) return 1 ;;
+  opened | closed) undecided="it $out its koto request itself, and nobody else called it finished" ;;
+  unknown) undecided="it can't be told who opened its koto request, and nobody else called it finished" ;;
+  *) unsure "koto can't read one of this session's requests" ;;
+  esac
 }
 
 # quiet ID: the files that record what the session did have been unchanged for
@@ -757,6 +835,15 @@ branches() {
   [ ! -s "$tmp/err" ] || unsure "the branches of one of its repositories can't be read"
 }
 
+# ask_github QUERY: only with the workspace's token. Without GH_TOKEN gh would
+# use GITHUB_TOKEN or its own sign-in, and with GH_HOST set it would ask another
+# host with that host's sign-in, so gh isn't started without the token and the
+# host is named.
+ask_github() {
+  [ -n "${GH_TOKEN-}" ] || unsure "the workspace's token (GH_TOKEN) is missing, so GitHub isn't asked about its pull requests"
+  run gh api graphql --hostname github.com -f "query=$1" || unsure "GitHub can't be asked about its pull requests"
+}
+
 # pull_requests: looks up the pull requests of every branch in the instance's
 # clones except each clone's default branch. Stops unless none is open. The
 # number of branches with a merged one is left in $merged; one that came from
@@ -821,7 +908,7 @@ pull_requests() {
         + "open:pullRequests(headRefName:\(.value[1] | @json),states:OPEN,first:1){nodes{number}}"
         + "merged:pullRequests(headRefName:\(.value[1] | @json),states:MERGED,first:20){nodes{isCrossRepository}}}") | join(" ")) + "}"' \
     "$tmp/pairs" || unsure "its branches can't be looked up"
-  run gh api graphql -f "query=$out" || unsure "GitHub can't be asked about its pull requests"
+  ask_github "$out"
   # shellcheck disable=SC2016
   word jq -rs --argjson n "$count" '
     if length != 1 or .[0].errors != null or (.[0].data | type) != "object" or (.[0].data | length) != $n

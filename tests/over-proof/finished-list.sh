@@ -5,7 +5,7 @@
 # `automatic`.
 #
 # Removes nothing. Run it before switching removal on, in a session or a
-# terminal that has koto's settings and a GitHub sign-in: it asks what over.sh
+# terminal that has koto's settings and the workspace's GH_TOKEN: it asks what over.sh
 # asks right before a removal, open questions and pull requests included.
 #
 # The switch file has to be there first, with `off` as its first line, because it
@@ -128,7 +128,7 @@ fi
 # Claude Code keeps one file for each running session. A session that runs is in
 # use, also between two turns, and niwa never removes it.
 in_use=known
-: >"$tmp/live"
+{ true >"$tmp/live"; } 2>/dev/null || stop "the temporary folder can't be written to"
 for f in "$HOME"/.claude/sessions/*.json; do
   [ -e "$f" ] || continue
   out=$(jq -r '[(.pid | tostring), .sessionId, (.status // "unknown"), (.cwd // "")] | if any(.[]; type != "string" or test("[[:cntrl:]]")) then error("odd") else join("\t") end' "$f" 2>/dev/null) &&
