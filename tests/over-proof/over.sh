@@ -538,7 +538,7 @@ none_elsewhere() {
     name=${name##*/}
     case $name in anchor-*) continue ;; esac
     run grep -xF -e "$name" "$tmp/run-names" && line "$tmp/out" && [ "$out" = "$name" ] ||
-      unsure "it holds the koto run $name outside its instance, and that isn't looked into; if it's done, run: niwa cleanup ${sname:-$1}"
+      unsure "it holds the koto run $name outside its instance, and that isn't looked into"
   done
 }
 # in_instance FOLDER: it's the instance or below it, by whole names.
