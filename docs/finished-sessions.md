@@ -319,7 +319,8 @@ something, or record your keep word first.
 
 ## What counts as finished
 
-A session is removed only if all of this was read and holds:
+A session is removed only if all of this was read and holds, except in the
+moment named under [the limits](#limits):
 
 1. Another session started it as a worker. A session a person opened, a manager,
    a director and a coordinator all stay. So does a session that started others
@@ -592,7 +593,10 @@ removes by hand goes without a copy, as before.
 - **If the workspace's configuration is missing for a moment**, as it can be
   while niwa refreshes it, niwa removes a session it has already marked without
   asking these scripts. Then its notes aren't copied, and the last checks don't
-  run.
+  run. koto isn't asked either, so an open run doesn't keep the session. The same
+  goes for any other removal in that moment, one by hand included. As long as
+  niwa has no fix for this, nobody refreshes the workspace's configuration by
+  hand (`niwa apply`) while a removal is running.
 - **A rested worker looks finished** to the automatic rule, as said at the top.
 - **Questions raised on another machine, and sessions started there, aren't
   seen here.** koto and niwa keep these records on the machine where they were
