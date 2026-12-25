@@ -152,6 +152,16 @@ else
     bad "[session] shape: got $shape"
 fi
 
+# over.sh goes by NIWA_VERSION, which niwa itself sets. Listed for a command, an
+# older niwa could hand on a value from its own surroundings, and the script would
+# take that niwa for a new one. So no list of these commands may have the name.
+if listed=$(jq -r '[.over.env, .over.secrets, .over.optional_secrets, .before_remove_env, .before_remove_optional_secrets, .on_reap_env, .on_reap_secrets]
+    | map(. // []) | add | index("NIWA_VERSION") | if . == null then "no" else "yes" end' "$work/shape.json") && [ "$listed" = no ]; then
+    ok "NIWA_VERSION is on no list of the over, before_remove and on_reap commands"
+else
+    bad "NIWA_VERSION is on a list of the over, before_remove or on_reap command, so an older niwa could pass a value from its surroundings"
+fi
+
 # declared <list-file>...: sets the array `passed` to NAME=VALUE for each name
 # the table's lists declare that is set here, the way niwa adds them to its
 # fixed environment. A declared name that isn't set is left out. Here a

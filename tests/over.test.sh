@@ -149,7 +149,7 @@ jq -n --arg w "$W" --arg d "$D" '{schema: "niwa.launch/v1", dispatch_id: $d, ses
 jq -nc --arg w "$W" --arg m "$M" '{schema: "niwa.lineage.entry/v1", session_id: $w, parent_session: {id: $m, source: "keyed"}}' \
   >"$base/$ws/.niwa-lineage/$D.json"
 jq -n '{schema: "niwa.retire/v1", instance_name: "unit", marked_by: {writer: "over"}}' >"$base/$ws/unit/.niwa/retired.json"
-jq -n --arg w "$W" '{sessionId: $w, resumeSessionId: $w}' >"$base/home/.claude/jobs/11111111/state.json"
+jq -n --arg w "$W" '{sessionId: $w, resumeSessionId: $w, state: "done", tempo: "idle", updatedAt: "2026-01-02T11:00:01.123Z"}' >"$base/home/.claude/jobs/11111111/state.json"
 echo '{"at":"2026-01-02T11:00:00Z","state":"done"}' >"$base/home/.claude/jobs/11111111/timeline.jsonl"
 echo "a note" >"$base/home/.claude/jobs/11111111/tmp/note.md"
 
@@ -188,6 +188,7 @@ start() {
   ids=$W
   aged=yes
   backend=
+  unset niwa niwa_name
   state=$home/.claude/jobs/11111111/state.json
   timeline=$home/.claude/jobs/11111111/timeline.jsonl
   edit "$sess" '.instance_path = $p' --arg p "$inst"
@@ -232,7 +233,7 @@ run() {
   fi
   said=$(cd "$root" && env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$ids" \
     NIWA_REMOVE_STEP="${step-reap}" NIWA_REMOVE_SESSIONS_ENDED="${ended-}" CLAUDE_CODE_SESSION_ID="${me-$M}" \
-    "${token_name-GH_TOKEN}=${token-made-up}" GH_HOST="${gh_host-}" KOTO_HOME="${koto_home-}" KOTO_SESSION_BACKEND="${backend-}" \
+    "${niwa_name-NIWA_VERSION}=${niwa-900.71.0}" "${token_name-GH_TOKEN}=${token-made-up}" GH_HOST="${gh_host-}" KOTO_HOME="${koto_home-}" KOTO_SESSION_BACKEND="${backend-}" \
     "$shell" ".niwa/answers/$s" "$@" 2>"$work/err"
     exit $?)
   rc=$?
@@ -248,7 +249,7 @@ sibling() {
   jq -c --arg i "$2" '.session_id = $i' "$root/.niwa-lineage/$D.json" >"$root/.niwa-lineage/$2.json"
   cp "$script" "$home/.claude/projects/p/$2.jsonl"
   cp -R "$home/.claude/jobs/11111111" "$j"
-  jq -n --arg i "$2" '{sessionId: $i}' >"$j/state.json"
+  jq --arg i "$2" '.sessionId = $i | del(.resumeSessionId)' "$state" >"$j/state.json"
   touch -t 202601021100 "$j/state.json" "$j/timeline.jsonl" "$root/.niwa/sessions/$2.json"
   mkdir "$fake/anchor-$2"
   cp "$fake/anchor-$W/koto-anchor-$W.state.jsonl" "$fake/anchor-$2/koto-anchor-$2.state.jsonl"
@@ -263,7 +264,7 @@ pass() {
   echo "$W" >"$work/case/ids.unit"
   touch -t 202601021100 "$state" "$timeline" "$sess"
   printf '%s\n' "${then-}" >"$work/case/then"
-  (cd "$root" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_STEP=reap "$shell" -c '
+  (cd "$root" && env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_VERSION=900.71.0 NIWA_REMOVE_STEP=reap "$shell" -c '
     shell=$1
     shift
     for u in "$@"; do
@@ -752,20 +753,22 @@ suite() {
   over "a transcript that isn't one" 2 "$unsure" 'echo "hello" >"$script"'
 
   # --- New work after it was called finished ---
+  again="$not something happened after it was called finished: read the last report, stop it, then record finished again"
+  again_request="$not something happened after its koto request was closed: read the last report, stop it, then record finished"
   more='line user 2026-01-02T12:30:00.000Z "{message: {content: \"one more thing\"}}" >>"$script"
     line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
-  over "a prompt after the word" 2 "$not it was given more to do" "$more"
-  over "a prompt after the request was closed" 2 "$not it was given more to do" "request closed; $more"
-  over "a queued prompt after the word" 2 "$not it was given more to do" \
+  over "a prompt after the word" 2 "$again" "$more"
+  over "a prompt after the request was closed" 2 "$again_request" "request closed; $more"
+  over "a queued prompt after the word" 2 "$again" \
     'line attachment 2026-01-02T12:30:00.000Z "{attachment: {type: \"queued_command\"}}" >>"$script"
      line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
   # The labels are those of real messages and skill texts.
-  over "a message from another session after the word" 2 "$not it was given more to do" \
+  over "a message from another session after the word" 2 "$again" \
     'line user 2026-01-02T12:30:00.000Z "{isMeta: true, turnOrigin: \"peer\", promptSource: \"system\", origin: {kind: \"peer\"},
        message: {content: \"one more thing\"}}" >>"$script"
      line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
   for label in 'turnOrigin: \"peer\"' 'promptSource: \"system\"' 'origin: {kind: \"peer\"}'; do
-    over "a message with only the label $label" 2 "$not it was given more to do" \
+    over "a message with only the label $label" 2 "$again" \
       "line user 2026-01-02T12:30:00.000Z \"{isMeta: true, $label, message: {content: \\\"one more thing\\\"}}\" >>\"\$script\"
        line assistant 2026-01-02T12:40:00.000Z '{message: {stop_reason: \"end_turn\"}}' >>\"\$script\""
   done
@@ -796,10 +799,10 @@ suite() {
       'request closed; mkdir "$home/.koto/requests/r2"; : >"$home/.koto/requests/r2/request.jsonl"; chmod 0 "$home/.koto/requests/r2/request.jsonl"'
     late "a folder in the instance can't be read" 2 "$unsure" 'mkdir "$inst/public/beta"; chmod 0 "$inst/public/beta"'
   fi
-  over "a skill's text after the word" 0 "finished:" \
+  over "an answer after the word, and only a skill's text before it" 2 "$again" \
     'line user 2026-01-02T12:30:00.000Z "{isMeta: true, message: {content: \"how to\"}}" >>"$script"
      line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
-  over "a prompt with a picture after the word" 2 "$not it was given more to do" \
+  over "a prompt with a picture after the word" 2 "$again" \
     'line user 2026-01-02T12:30:00.000Z "{message: {content: [{type: \"image\"}]}}" >>"$script"
      line assistant 2026-01-02T12:40:00.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
   over "a word without a time" 2 "$unsure" 'edit "$fake/word" "del(.decisions[].decision.time)"'
@@ -994,6 +997,213 @@ EOF
     mode_case "$m" "a run it holds, whose name only begins like one in its instance" 2 "$unsure it holds the koto run r11 outside" "auto; held r11 $W"
     [ "$(id -u)" = 0 ] || mode_case "$m" "it can't be read who holds a run" 2 "$unsure it can't be read which session holds" \
       "held r9 $M"'; chmod 000 "$home/.koto/sessions/r9/ctx/koto/links/held-by"'
+  done
+
+  # --- What happened after it was called finished, and what's open ---
+  # ended_as STATE TEMPO TIME [FILTER]: what state.json says, and when it was last
+  # changed. The manager's word and the closing of the request are from 12:00.
+  ended_as() { edit "$state" ".state = \"$1\" | .tempo = \"$2\" | .updatedAt = \"2026-01-02T$3Z\" | ${4-.}"; }
+  # answer TIME: the end of one more turn.
+  answer() { line assistant "2026-01-02T$1Z" '{message: {stop_reason: "end_turn"}}' >>"$script"; }
+  # said_by WAY: how it came to count as finished.
+  said_by() {
+    case $1 in
+    word) ;;
+    request) request closed ;;
+    automatic) auto ;;
+    esac
+  }
+  # entries STATE TIME...: the timeline, and nothing else in it.
+  entries() {
+    : >"$timeline"
+    while [ $# -gt 0 ]; do
+      echo "{\"at\":\"2026-01-02T$2Z\",\"state\":\"$1\"}" >>"$timeline"
+      shift 2
+    done
+  }
+  open_end="$not its last turn ended with something open for a person"
+  stood="$not it stood at a question when it was stopped: wake it, answer, let the turn end, then stop it and record finished"
+  odd_line="$unsure its job folder can't be read: timeline.jsonl isn't as expected"
+  odd_state="$unsure its job folder can't be read: state.json isn't as expected"
+  for m in over late last full; do
+    for way in word request automatic; do
+      case $way in
+      word) yes="finished: the session that started it says so" since=$again ;;
+      request) yes="finished: its koto request is closed" since=$again_request ;;
+      automatic) yes="finished: its koto runs ended" ;;
+      esac
+      n="by $way:"
+      # Something is open for a person: nothing said before or after counts.
+      mode_case "$m" "$n called finished in a turn that ended with a question" 2 "$open_end" \
+        "said_by $way"'; answer 13:00:00.000; ended_as blocked blocked 13:00:02.5 ".needs = \"which one?\" | .needsAsk = {q: 1}"'
+      for f in '.state = "blocked"' '.tempo = "blocked"' '.needs = "x"' '.needsAsk = {q: 1}' '.needsAsk = true' '.needs = ["x"]' '.block = "x"' '.block = {reason: "x"}'; do
+        mode_case "$m" "$n done, but $f" 2 "$open_end" "said_by $way"'; edit "$state" "$f"'
+        mode_case "$m" "$n stopped, but $f" 2 "$open_end" "said_by $way"'; ended_as stopped idle 11:00:01 "$f"'
+      done
+      mode_case "$m" "$n nothing open, in every way to say so" 0 "$yes" \
+        "said_by $way"'; edit "$state" ".needs = \"\" | .needsAsk = null | .block = {}"'
+      for f in 'del(.state)' '.state = 1' '.state = ""' 'del(.tempo)' '.tempo = null' 'del(.updatedAt)' '.updatedAt = "yesterday"' '.updatedAt = "2999-01-01T00:00:00Z"'; do
+        mode_case "$m" "$n state.json with $f" 2 "$odd_state" "said_by $way"'; edit "$state" "$f"'
+      done
+      # It stood at a question. A stop clears that from state.json, and writes no
+      # entry of its own into the timeline.
+      for f in stopped "done" working; do
+        mode_case "$m" "$n a question, and then the record says $f" 2 "$stood" \
+          "said_by $way; entries working 10:00:01 blocked 11:00:01; ended_as '$f' idle 11:30:00.5"
+      done
+      mode_case "$m" "$n a question, and no other entry" 2 "$stood" "said_by $way; entries blocked 11:00:01; ended_as stopped idle 11:30:00.5"
+      mode_case "$m" "$n a question before the last prompt, and no entry since" 2 "$stood" "said_by $way; entries 'done' 09:30:00 blocked 09:40:00"
+      mode_case "$m" "$n a question, answered, and done" 0 "$yes" "said_by $way; entries blocked 09:59:00 working 10:00:01 'done' 11:00:01"
+      mode_case "$m" "$n no timeline.jsonl" 2 "$unsure its timeline.jsonl is missing" "said_by $way"'; rm "$timeline"'
+      mode_case "$m" "$n an empty timeline.jsonl" 2 "$odd_line" "said_by $way"'; : >"$timeline"'
+      mode_case "$m" "$n an empty line at the end of timeline.jsonl" 2 "$odd_line" "said_by $way"'; echo >>"$timeline"'
+      mode_case "$m" "$n half a line at the end of timeline.jsonl" 2 "$odd_line" "said_by $way"'; printf "{\"at\":\"x\",\"sta" >>"$timeline"'
+      for l in '[]' '{}' '{"state":1}' '{"state":""}' '{"state":"done"} {"state":"done"}'; do
+        mode_case "$m" "$n the last line of timeline.jsonl is $l" 2 "$odd_line" "said_by $way"'; echo "$l" >>"$timeline"'
+      done
+      [ "$(id -u)" = 0 ] || mode_case "$m" "$n timeline.jsonl may not be read" 2 "$odd_line" "said_by $way"'; chmod 000 "$timeline"'
+      # The end of the last turn can't be told.
+      mode_case "$m" "$n no transcript" 2 "$unsure" "said_by $way"'; rm "$script"'
+      mode_case "$m" "$n a transcript without a turn" 2 "$unsure" "said_by $way"'; line system 2026-01-02T11:00:00.000Z "{}" >"$script"'
+      mode_case "$m" "$n a transcript that was cut off" 2 "$unsure" "said_by $way"'; printf "{\"type\":\"assis" >>"$script"'
+      mode_case "$m" "$n a last turn without an end" 2 "$not" \
+        "said_by $way"'; line assistant 2026-01-02T11:30:00.000Z "{message: {stop_reason: \"tool_use\"}}" >>"$script"'
+      mode_case "$m" "$n a last turn whose end has no time" 2 "$unsure" \
+        "said_by $way"'; line assistant "" "{timestamp: null, message: {stop_reason: \"end_turn\"}}" >>"$script"'
+      [ "$way" != automatic ] || continue
+      # Each of the three times alone, later than the word or the closing.
+      mode_case "$m" "$n the turn it was said in ended later, and the record is older" 2 "$since" "said_by $way"'; answer 13:00:00.000'
+      mode_case "$m" "$n the record changed later" 2 "$since" "said_by $way"'; ended_as "done" idle 13:00:02.5'
+      mode_case "$m" "$n stopped later" 2 "$since" "said_by $way"'; ended_as stopped idle 13:00:02.5'
+      mode_case "$m" "$n a message later, and no answer" 2 "$since" "said_by $way"'; queue 2026-01-02T13:00:00.000Z enqueue; queue 2026-01-02T13:00:01.000Z dequeue'
+      # Equal times keep, and so does a second that rounding may have made.
+      for at in 12:00:00.000 12:00:00.999 11:59:59.999 11:59:59.000; do
+        mode_case "$m" "$n its last turn ended at $at" 2 "$since" "said_by $way; answer $at"
+        mode_case "$m" "$n its record changed at $at" 2 "$since" "said_by $way; ended_as 'done' idle $at"
+      done
+      mode_case "$m" "$n its last turn ended just before that" 0 "$yes" "said_by $way"'; answer 11:59:58.000; ended_as "done" idle 11:59:58.999'
+      mode_case "$m" "$n stopped, and that later" 0 "$yes" "said_by $way"'; ended_as stopped idle 11:30:00.5'
+      mode_case "$m" "$n a question answered in the same turn, and that later" 0 "$yes" "said_by $way; entries blocked 10:30:00 'done' 11:00:01"
+      mode_case "$m" "$n a question answered, and the turn's end isn't in the timeline" 0 "$yes" "said_by $way; entries blocked 10:30:00 working 10:31:00"
+      mode_case "$m" "$n Claude Code's own lines later" 0 "$yes" \
+        "said_by $way"'; line system 2026-01-02T19:00:00.000Z "{subtype: \"informational\"}" >>"$script"; echo "{\"type\":\"cost-state\"}" >>"$script"'
+    done
+    mode_case "$m" "a word from the future" 2 "$unsure a recorded time can't be read" 'edit "$fake/word" ".decisions[0].decision.time = \"2999-01-01T00:00:00Z\""'
+  done
+  over "a word from before the last turn, and one from after it" 0 "finished: the session that started it says so" \
+    'answer 13:00:00.000; edit "$fake/word" ".decisions += [.decisions[0] | .id = \"d2\" | .decision.id = \"d2\" | .decision.time = \"2026-01-02T14:00:00Z\"]"'
+  over "a request closed before the last turn, and a word from after it" 0 "finished: the session that started it says so" \
+    'w=$(cat "$fake/word"); request closed; echo "$w" >"$fake/word"; answer 12:10:00.000; edit "$fake/word" ".decisions[0].decision.time = \"2026-01-02T12:30:00Z\""'
+
+  # --- What the line automatic asks of the last turn ---
+  # In a session as start makes it, the prompt is from 10:00, the turn's end from
+  # 11:00, and the record from a second later.
+  unshown="$not nobody called it finished, and Claude Code's record doesn't show that its last turn ended with nothing open"
+  for m in over late last full; do
+    n="automatic, its last turn:"
+    mode_case "$m" "$n done in both files" 0 "finished: its koto runs ended" 'auto; entries working 10:00:01 "done" 11:00:01'
+    for s in stopped working resting; do
+      mode_case "$m" "$n the record says $s" 2 "$unshown" "auto; ended_as $s idle 11:00:01"
+      mode_case "$m" "$n the timeline ends with $s" 2 "$unshown" "auto; entries 'done' 10:30:00 $s 11:00:01"
+    done
+    mode_case "$m" "$n the record is older than the turn" 2 "$unshown" 'auto; answer 11:30:00.000'
+    mode_case "$m" "$n the record is from the same second" 2 "$unshown" 'auto; ended_as "done" idle 11:00:00.999'
+    mode_case "$m" "$n a question since the last prompt" 2 "$unshown" 'auto; entries blocked 10:30:00 "done" 11:00:01'
+    mode_case "$m" "$n a question in the second of the last prompt" 2 "$unshown" 'auto; entries blocked 10:00:00.5 "done" 11:00:01'
+    mode_case "$m" "$n a question before the last prompt" 0 "finished: its koto runs ended" 'auto; entries blocked 09:59:59.9 "done" 11:00:01'
+    mode_case "$m" "$n its last prompt isn't in the end of the transcript" 2 "$unshown" \
+      'auto; tail -n 2 "$script" >"$work/new"; cat "$work/new" >"$script"'
+    mode_case "$m" "$n an answered request nobody closed, and stopped" 2 "$unshown" \
+      'request open; w=$(cat "$fake/request"); auto; echo "$w" >"$fake/request"; ended_as stopped idle 11:00:01'
+    mode_case "$m" "$n no timeline.jsonl" 2 "$unsure its timeline.jsonl is missing" 'auto; rm "$timeline"'
+    mode_case "$m" "$n an empty timeline.jsonl" 2 "$odd_line" 'auto; : >"$timeline"'
+    mode_case "$m" "$n timeline.jsonl ends in half a line" 2 "$odd_line" 'auto; printf "{\"at\":\"x\",\"sta" >>"$timeline"'
+    for l in '[]' '{}' '{"state":1}'; do
+      mode_case "$m" "$n a line $l in timeline.jsonl" 2 "$odd_line" 'auto; echo "$l" >"$timeline"; echo "{\"state\":\"done\"}" >>"$timeline"'
+    done
+    mode_case "$m" "$n a question without a time" 2 "$odd_line" 'auto; echo "{\"state\":\"blocked\"}" >"$timeline"; echo "{\"state\":\"done\"}" >>"$timeline"'
+    [ "$(id -u)" = 0 ] || mode_case "$m" "$n timeline.jsonl may not be read" 2 "$unsure" 'auto; chmod 000 "$timeline"'
+  done
+  # What counts as a prompt: each of these came after a question, and was answered.
+  asked='auto; entries blocked 12:10:00 "done" 12:40:01; ended_as "done" idle 12:40:02'
+  for f in '{message: {content: \"more\"}}' '{message: {content: [{type: \"image\"}]}}' '{isMeta: true, turnOrigin: \"peer\", message: {content: \"more\"}}' \
+    '{isMeta: true, promptSource: \"system\", message: {content: \"more\"}}' '{isMeta: true, origin: {kind: \"peer\"}, message: {content: \"more\"}}'; do
+    over "automatic, a question answered by a prompt like $f" 0 "finished: its koto runs ended" \
+      "$asked; line user 2026-01-02T12:30:00.000Z \"$f\" >>\"\$script\"; answer 12:40:00.000"
+  done
+  over "automatic, a question answered by a queued prompt" 0 "finished: its koto runs ended" \
+    "$asked"'; line attachment 2026-01-02T12:30:00.000Z "{attachment: {type: \"queued_command\"}}" >>"$script"; answer 12:40:00.000'
+  over "automatic, a question, and only a skill's text since" 2 "$unshown" \
+    "$asked"'; line user 2026-01-02T12:30:00.000Z "{isMeta: true, message: {content: \"how to\"}}" >>"$script"; answer 12:40:00.000'
+  name="pass: something came up after the late check"
+  start
+  sibling b "$C"
+  then='jq ".state = \"blocked\"" "$HOME/.claude/jobs/'${C%%-*}'/state.json" >../new && cat ../new >"$HOME/.claude/jobs/'${C%%-*}'/state.json" && touch -t 202601021100 "$HOME/.claude/jobs/'${C%%-*}'/state.json"'
+  pass unit b
+  then=
+  answered unit 0 "finished: checked again"
+  answered b 2 "$open_end"
+  name="pass: it stood at a question after the late check"
+  start
+  sibling b "$C"
+  then='echo "{\"at\":\"2026-01-02T11:00:01Z\",\"state\":\"blocked\"}" >>"$HOME/.claude/jobs/'${C%%-*}'/timeline.jsonl"'
+  pass unit b
+  then=
+  answered unit 0 "finished: checked again"
+  answered b 2 "$stood"
+
+  # --- Which niwa asks ---
+  # The script names the oldest one that may, and nothing else does.
+  oldest=$(sed -n 's/^oldest_niwa=\([0-9.]*\).*/\1/p' "$scripts/over.sh")
+  name="the oldest niwa is named once"
+  cases=$((cases + 1))
+  case $oldest in *.*.*) ;; *) fail "over.sh doesn't name it: $oldest" ;; esac
+  [ "$(cat "$scripts"/*.sh | grep -cF -e "$oldest" -e oldest_niwa=)" = 1 ] || fail "$oldest stands in more than one line of the scripts"
+  old_niwa="kept: nothing is removed unless niwa $oldest or later asks"
+  silent="$old_niwa, and this one doesn't say its version, so it's older"
+  one=${oldest%%.*}
+  two=${oldest#*.}
+  two=${two%.*}
+  three=${oldest##*.}
+  for m in over late last; do
+    for v in "$oldest" "$one.$two.$((three + 1))" "$one.$((two + 1)).0" "$one.$((two + 29)).0" "$one.1000.0" "$((one + 1)).0.0"; do
+      mode_case "$m" "niwa $v asks" 0 "finished:" 'niwa=$v'
+    done
+    for v in "$one.$((two - 1)).0" "$one.$((two - 1)).99" "$one.9.9" "v$oldest" "$oldest-rc.1" "$oldest+x" "$oldest.0" "$one.$two" "$one" dev dev-0123456789ab \
+      dev-0123456789ab-dirty unknown "$oldest " " $oldest" "$one..$two" 999999.0.0; do
+      mode_case "$m" "niwa '$v' asks" 2 "$old_niwa, and this one says it's $v" 'niwa=$v'
+    done
+    mode_case "$m" "a niwa that doesn't say its version asks" 2 "$silent" 'niwa_name=UNUSED'
+    mode_case "$m" "a niwa with an empty version asks" 2 "$silent" 'niwa='
+    mode_case "$m" "a niwa whose version is two lines asks" 2 "$old_niwa, and this one's version can't be read" 'niwa="$oldest
+$oldest"'
+    mode_case "$m" "a niwa with a very long version asks" 2 "$old_niwa, and this one's version can't be read" 'niwa=$oldest$(printf "%0300d" 0)'
+    mode_case "$m" "switched off, and an old niwa asks" 2 "$now_ok" 'niwa=0.1.0; echo off >"$switch"'
+  done
+  # niwa doesn't start the listing, and a removal by hand has nothing to do with it.
+  for m in full automatic; do mode_case "$m" "nobody says a version" 0 "finished:" 'niwa_name=UNUSED'; done
+  mode_case store "an old niwa asks" 0 "the store is fine" 'niwa=0.1.0'
+  mode_case store "a niwa that doesn't say its version asks" 0 "the store is fine" 'niwa_name=UNUSED'
+  for v in 0.1.0 dev ""; do
+    name="before-remove: niwa '$v', in a pass"
+    start
+    niwa=$v
+    [ -n "$v" ] || niwa_name=UNUSED
+    run before-remove.sh
+    expect 2 "$old_niwa"
+    [ ! -e "$store" ] || fail "copied notes"
+    for s in cleanup destroy retire reset; do
+      name="before-remove: niwa '$v', by hand, for $s"
+      step=$s run before-remove.sh
+      expect 0 ""
+    done
+    name="before-remove: niwa '$v', and the owner ended the session"
+    ended=1 run before-remove.sh
+    expect 0 ""
+    name="before-remove: niwa '$v', and a manager retired the session"
+    edit "$inst/.niwa/retired.json" '.marked_by.writer = "retire"'
+    run before-remove.sh
+    expect 0 ""
   done
 
   # --- Its files must have been unchanged for ten minutes ---
@@ -1293,7 +1503,7 @@ EOF
     mode_case "$m" "automatic: a run that ended a moment ago" 2 "$not its last work was less than" \
       'auto; edit "$fake/runs" ".sessions[1].finished_at = \"$(soon)\""'
     mode_case "$m" "automatic: written in a moment ago" 2 "$not its last work was less than" \
-      'auto; line assistant "$(soon)" "{message: {stop_reason: \"end_turn\"}}" >>"$script"'
+      'auto; line assistant "$(hours 0.01)" "{message: {stop_reason: \"end_turn\"}}" >>"$script"; edit "$state" ".updatedAt = \"$(soon)\""'
     mode_case "$m" "automatic: blocked, and its folder is gone" 2 "$unsure the folder of its koto run r1" \
       'blocked; edit "$fake/runs" ".sessions[1].execution_dir += \"/x\""'
     mode_case "$m" "automatic: blocked, and no branch checked out" 2 "$unsure its koto run r1 can't be matched" \
@@ -1421,7 +1631,7 @@ EOF
   name="automatic: in a later pass, by the listing's own question"
   run over.sh automatic
   expect 0 "$did; its koto request was never closed"
-  for change in 'queue 2026-01-02T10:59:00.000Z enqueue; queue 2026-01-02T11:00:02.000Z popAll; line assistant 2026-01-02T11:00:03.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"' \
+  for change in 'queue 2026-01-02T10:59:00.000Z enqueue; queue 2026-01-02T11:00:02.000Z popAll; line assistant 2026-01-02T11:00:03.000Z "{message: {stop_reason: \"end_turn\"}}" >>"$script"; edit "$state" ".updatedAt = \"2026-01-02T11:00:05Z\""' \
     'one MERGED "\"2026-01-02T12:01:00Z\""' 'edit "$fake/runs" ".sessions[1].finished_at = \"2026-01-02T10:51:00Z\""' \
     'another ".finished_at = \"2026-01-02T10:10:00Z\" | .execution_dir += \"/x\""; runlog r2 x "done" "{}"' \
     'sed "s/T11:00:00Z/T11:00:09Z/" "$home/.koto/requests/r1/request.jsonl" >"$work/new"; cat "$work/new" >"$home/.koto/requests/r1/request.jsonl"' \
@@ -1786,7 +1996,7 @@ b/.git"'
     name="over: stopped by $sig"
     start
     : >"$fake/word.hang"
-    (cd "$root" && exec env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" \
+    (cd "$root" && exec env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" NIWA_VERSION=900.71.0 \
       "$shell" .niwa/answers/over.sh >"$work/stopped" 2>/dev/null) &
     pid=$!
     sleep 1
@@ -2295,7 +2505,7 @@ b.md"
   without cp
   printf '#!/bin/sh\nexec /bin/sleep 20\n' | standin "$work/min/cp"
   set -m
-  (cd "$root" && exec env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" \
+  (cd "$root" && exec env -i PATH="$path" HOME="$home" GH_TOKEN=made-up TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" NIWA_VERSION=900.71.0 \
     NIWA_REMOVE_STEP=reap "$shell" .niwa/answers/before-remove.sh >"$work/stopped" 2>/dev/null) &
   pid=$!
   set +m
