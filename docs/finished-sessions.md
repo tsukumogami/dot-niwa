@@ -100,8 +100,9 @@ keep worker_two
      [the limits](#limits).
   4. niwa no longer removes a session without asking these scripts when the
      workspace's configuration is missing for a moment, as it can be while niwa
-     refreshes it. Without `automatic` that's bearable, because by then the
-     session had already been found finished on somebody's word.
+     refreshes it. Without `automatic`, somebody had at least called the session
+     finished before. But in that moment its notes aren't copied either, and open
+     questions, pull requests and later keep words aren't looked at.
 
 ### When the file can't be used
 
@@ -397,7 +398,8 @@ the manager that started it, in this order:
 1. Look whether that run is done.
 2. Look whether the session has an open question, an open pull request, an open
    koto run in its job folder, or something mounted in its folders. The scripts
-   stop at the held run, so they haven't looked.
+   stop at the held run, so they haven't looked. Go on only if the run is done
+   and there's none of these. Unmount what's mounted first.
 3. Save the notes that are still needed from the session's job folder.
 4. Run `niwa cleanup <name>`. It copies no notes.
 
@@ -564,7 +566,8 @@ the dispatch waits. On a Linux machine with a fast disk, deleting an instance of
 1.2 GB and 76,000 files took about 1.1 seconds. Its files had just been written;
 a slow disk, or one that has to read everything first, wasn't measured. If a
 deletion is cut off half-way, niwa still lists the instance, and the next pass
-finishes it. The notes are copied before anything is deleted.
+finishes it. The notes are copied before anything is deleted, except in the
+moment named under [the limits](#limits), when niwa doesn't ask these scripts.
 
 ## Notes
 
@@ -586,6 +589,10 @@ removes by hand goes without a copy, as before.
 
 ## Limits
 
+- **If the workspace's configuration is missing for a moment**, as it can be
+  while niwa refreshes it, niwa removes a session it has already marked without
+  asking these scripts. Then its notes aren't copied, and the last checks don't
+  run.
 - **A rested worker looks finished** to the automatic rule, as said at the top.
 - **Questions raised on another machine, and sessions started there, aren't
   seen here.** koto and niwa keep these records on the machine where they were
