@@ -437,4 +437,4 @@ secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
 
 [authority.roles.config-edit]
 authorities = []
-writes      = ["public/dot-niwa/.niwa/hooks/**"]
+writes      = ["public/dot-niwa/.niwa/hooks/**", "public/dot-niwa/.niwa/claude/**"]
