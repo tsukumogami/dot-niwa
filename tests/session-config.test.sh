@@ -39,7 +39,10 @@ fail=0
 ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 
-work=$(mktemp -d)
+# The physical path: the commands under test print it, and mktemp may give one
+# that goes through a link.
+work=$(mktemp -d) || exit 1
+work=$(cd -P "$work" && pwd -P) || exit 1
 trap 'rm -rf "$work"' EXIT
 
 # The names both env lists declare: koto's home and its session store
