@@ -292,7 +292,14 @@ if [ -s "$tmp/unread.fields" ]; then
   echo "A newer koto probably added it. Somebody has to look at what it means and add it to over.sh."
   echo
 fi
-if [ -s "$tmp/unread" ]; then
+if grep -qx unnamed "$tmp/unread" 2>/dev/null; then
+  echo
+  echo "koto can't read all of its records, so $what. They aren't named here, because some"
+  echo "sessions on this machine are never searched. Run this listing again first, in case the"
+  echo "shared store was out of reach. If it still says this, tell this machine's director. A"
+  echo "session that such a record may concern stays until koto can read it."
+  echo
+elif [ -s "$tmp/unread" ]; then
   sort -u "$tmp/unread" >"$tmp/records"
   echo
   echo "koto can't read $(($(wc -l <"$tmp/records"))) of its records, so $what:"

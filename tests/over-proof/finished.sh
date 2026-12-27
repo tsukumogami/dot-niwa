@@ -101,14 +101,16 @@ whole_log() {
   log=${KOTO_HOME:-$HOME/.koto}/sessions/$1/koto-$1.state.jsonl
   for wait in 0.3 ''; do
     [ -e "$log" ] || return 0
-    byte=$(tail -c 1 "$log" 2>/dev/null && echo .) || byte=odd
-    case $byte in "$newline." | .) return 0 ;; esac
+    if [ -f "$log" ] && [ -r "$log" ]; then
+      [ -s "$log" ] || return 0
+      # A line end counts as one line, and any other byte as none.
+      ends=$(tail -c 1 "$log" 2>/dev/null | wc -l) || ends=0
+      [ "$((ends))" != 1 ] || return 0
+    fi
     [ -z "$wait" ] || sleep "$wait"
   done
   stop "$half"
 }
-newline='
-'
 half="a koto log that this needs ends in half a line or can't be read, so koto isn't asked anything more. Run no other koto command on this session or the one that started it, and tell this machine's director"
 # ask_koto ...: koto, unless it says that a log ends in half a line. Then it has
 # answered nothing, whatever its status.
@@ -266,6 +268,7 @@ ask_first() {
   fi
   # over.sh needs this file only for a session that asked something.
   names=
+  ask=
   list=$HOME/.config/tsukumogami/runs-continued-elsewhere
   if [ -f "$list" ] && [ ! -L "$list" ] && [ -r "$list" ]; then
     grep -Eqv '^(#.*|[A-Za-z0-9_-][A-Za-z0-9._-]*)?$' "$list" 2>/dev/null
@@ -274,11 +277,21 @@ ask_first() {
   case $names in
   '') names="  that file isn't there or can't be used, so this can't be shown" ;;
   "  .") names="  none listed" ;;
-  *) names=${names%?  .} ;;
+  *)
+    names=${names%?  .}
+    # One of them may be a run of a session that's never searched.
+    [ -n "$shown" ] || ask="If the session made any other koto run, or one that isn't here any more, or if the session that
+started it did, ask this machine's director whether that run is listed, before you confirm.
+"
+    [ -n "$shown" ] || names="  not shown, because some sessions on this machine are never searched. Compared were, of the
+  koto runs that are here: those in the instance of this session, those that koto notes as held by
+  it or by the session that started it, and those in which koto notes a question of it"
+    ;;
   esac
   printf '\nRuns that were continued on another machine, from ~/.config/tsukumogami/runs-continued-elsewhere:\n%s\n' "$names"
   printf '\nNothing is recorded yet. With the command below,\nthe manager confirms that the session'"'"'s run stayed on this machine.\n'
   printf 'The manager confirms too that none of its runs outside its folders has an open question\nto the owner or an unread answer.\n'
+  [ -z "$ask" ] || printf '%s' "$ask"
   [ -n "$open" ] && what="If both are so, and you've read what's above" || what="If both are so"
   printf '%s, run it as it stands here. Otherwise the session stays:\n  sh %s --as-of %s %s--no-unread-answers-outside --stayed-on-this-machine %s\n' "$what" "$self" "$began" "${open:+--read $open }" "$id"
   [ -z "$given" ] || stop "nothing is recorded, because the command doesn't have the ids of the answers above, the time of the first step, or both confirmations"
