@@ -389,7 +389,11 @@ expect() {
   counted
   [ "$rc" = "$1" ] || fail "exit $rc, not $1 (said: $last)"
   case $last in "$2"*) ;; *) fail "said \"$last\", not \"$2...\"" ;; esac
-  [ -n "${whole_path-}" ] || [ "${#last}" -le 200 ] || fail "the reason is longer than the 200 characters niwa keeps"
+  # Where the reason ends in what the system said about a path, it's as long as that
+  # path. There, all that stands before the path has to fit.
+  fits=$last
+  [ -z "${ends_in_path-}" ] || fits=${last%%/*}
+  [ -n "${whole_path-}" ] || [ "${#fits}" -le 200 ] || fail "the reason is longer than the 200 characters niwa keeps"
   [ ! -s "$work/err" ] || fail "wrote to standard error: $(head -n 2 "$work/err")"
   [ -z "$(find "$work/case" -maxdepth 1 \( -name 'niwa-over.*' -o -name 'finished.*' \))" ] || fail "left its temporary folder behind"
 }
@@ -2491,7 +2495,11 @@ EOT
   plainly "the branch that it's on" 'auto; git -C "$inst/public/alpha" branch "$wild8" && git -C "$inst/public/alpha" symbolic-ref HEAD "refs/heads/$wild8"'
   plainly "a clone that git can't read" 'mv "$inst/public/alpha" "$inst/public/$wild"; echo broken >"$inst/public/$wild/.git/HEAD"'
   plainly "a remote" 'git -C "$inst/public/alpha" remote add "$wild8" /srv/x; git -C "$inst/public/alpha" remote set-url origin "/srv/$wild8"'
-  plainly "a run's result" 'auto; runlog r1 ci_monitor "done" "$(jq -nc --arg n "$wild" "{pr: \$n, reason: \$n}")"'
+  odd_result='auto; runlog r1 ci_monitor "done" "$(jq -nc --arg n "$wild" "{pr: \$n} + {reason: \$n}")"'
+  plainly "a run's result" "$odd_result"
+  for m in over late last full automatic; do
+    mode_case "$m" "a run's result with control characters" 2 "$unsure the log of this session's koto run r1 can't be read" "$odd_result"
+  done
   plainly "a run's last state" 'auto; runlog r1 "$wild" "done" "{}"; edit "$fake/runs" ".sessions[1].state = \$n" --arg n "$wild"'
   plainly "a question" 'asks "$O"; edit "$history" ".question = {label: \$n, text: \$n, options: [{label: \$n, reason: \$n}]}" --arg n "$wild"'
   plainly "an answer" 'asks "$O"; answers '$t1'; edit "$history" ".entries[-1] += {text: \$n, meaning: \$n}" --arg n "$wild"'
@@ -2574,7 +2582,9 @@ EOT
     mode_case "$m" "a log that is being written" 0 "finished:" "$one_answer; cut_log somebody; (sleep 0.1; echo '\"}' >>\"\$home/.koto/sessions/somebody/koto-somebody.state.jsonl\") &"
     wait
     if [ "$(id -u)" != 0 ]; then
+      ends_in_path=1
       mode_case "$m" "a log that can't be read" 2 "$unsure koto's runs can't all be searched: " "$one_answer; cut_log somebody; chmod 000 \"\$home/.koto/sessions/somebody/koto-somebody.state.jsonl\""
+      ends_in_path=
       [ ! -e "$fake/calls" ] || fail "asked koto"
       mode_case "$m" "a log that can't be read, and some are never searched" 2 "$unsure can't read all folders of koto's runs (1), so this session stays" \
         "echo $D >\"\$nevers\"; cut_log somebody; chmod 000 \"\$home/.koto/sessions/somebody/koto-somebody.state.jsonl\""
@@ -4499,6 +4509,39 @@ sessions on this machine are never searched. Run this listing again first, in ca
   [ "$said" = "koto's list of open questions has a field that these scripts don't know, so nothing is removed:
   - \"limits\", \"covered\"
 A newer koto probably added it. Somebody has to look at what it means and add it to over.sh." ] || fail "printed: $said"
+  # niwa keeps 200 characters of a reason. The listing and finished.sh ask over.sh
+  # themselves, and go by how a reason begins, so a cut one means the same to them.
+  if [ "$(id -u)" != 0 ]; then
+    for how in whole "cut after 200 characters"; do
+      name="a reason longer than niwa keeps, $how"
+      start
+      long=$(printf '%0110d' 0 | tr 0 r)
+      mkdir -p "$home/.koto/sessions/$long"
+      echo '{}' >"$home/.koto/sessions/$long/koto-$long.state.jsonl"
+      chmod 000 "$home/.koto/sessions/$long/koto-$long.state.jsonl"
+      run over.sh full
+      counted
+      [ "$rc" = 2 ] && [ "${#last}" -gt 200 ] || fail "exit $rc, said: $last"
+      if [ "$how" != whole ]; then
+        mv "$root/.niwa/answers/over.sh" "$root/.niwa/answers/whole.sh"
+        cat >"$root/.niwa/answers/over.sh" <<'END'
+said=$(sh "${0%/*}/whole.sh" "$@")
+rc=$?
+printf '%s\n' "$said" | cut -c 1-200
+exit $rc
+END
+        run over.sh full
+        counted
+        [ "$rc" = 2 ] && [ "${#last}" = 200 ] || fail "not cut: $last"
+      fi
+      run finished-list.sh
+      counted
+      case $said in "Nothing can be removed now: one of koto's logs on this machine "*"ends in half a line or can't be read: 1. Tell"*"Would go (0)"*"Couldn't check (1)
+  keep worker_one: $unsure koto's runs can't all be searched: "*) ;; *) fail "printed: $said" ;; esac
+      run finished.sh worker_one
+      refuses "nothing is recorded, because of what over.sh says: $unsure koto's runs can't all be searched: "
+    done
+  fi
   name="finished-list: over.sh is empty"
   : >"$root/.niwa/answers/over.sh"
   run finished-list.sh
