@@ -80,7 +80,8 @@ keep worker_two-5e6f7a8b
   folder. They print neither of a kept session. For a session that isn't kept,
   they also search koto's decision records of every run on the machine for that
   session's id, to find the questions it asked, and read which questions the
-  answers there belong to. koto itself goes through all of its records when it's
+  answers there belong to. They read whom each question on the machine is for as
+  well, and who passed it on. koto itself goes through all of its records when it's
   asked something, those of kept sessions included. The logs of a kept session's
   koto runs are read as well when that session started the one being looked at.
 - `store shared`, on a line of its own, says that koto keeps this machine's
@@ -566,8 +567,16 @@ These are the conditions on which the clean-up lets a session go:
    No koto run on this machine is a copy of one of them either, or was imported
    from the session's instance. If a file that says where a run was copied from
    can't be read, no session is removed, and the listing names that file.
-6. No question it raised, and none waiting for its answer, is open. A session is
-   kept when its question records can't be fully read. If it ever asked the owner
+6. No question it raised, and none waiting for its answer, is open. The same goes
+   for a question that it passed on, to the owner or to another session. If the run
+   that asked such a question is gone, the session stays unless koto shows the
+   owner's answer. A question that waits on a run of the session counts under the
+   name the run had when it was asked, too. A question that was closed without an
+   answer, or by a decision that rests on another one, keeps the session. So does
+   any koto record of the session, or one that names it, of a kind that the scripts
+   don't know to be harmless. A reason that comes from one question ends with that
+   question's id. It's the first one found, so look again once it's dealt with. A
+   session is kept when its question records can't be fully read. If it ever asked the owner
    something, all of this has to hold too: every answer has been read; the koto
    runs it asked in are still here; no run of its, or of the session that started
    it, was continued on another machine; and the manager has confirmed that the

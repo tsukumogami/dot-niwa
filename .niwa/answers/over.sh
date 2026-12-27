@@ -566,6 +566,13 @@ unread() {
 jq_time='def t: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z\\z")
   then sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 else error("not a time") end; '
 
+# For jq: what koto couldn't read of a question's history. With this machine's own copy
+# it always says that it didn't ask the shared store.
+jq_unread='def unread_parts($here): (if has("unread") then .unread else [] end)
+  | if type != "array" or any(.[]; type != "object" or keys != ["machine", "part", "reason"] or any(.[]; type != "string")) then error("odd") else . end
+  | map(select(($here and .machine == "machine not known" and (.part | startswith("records aimed at questions of "))
+      and .reason == "the store is local here, so the bucket, which may hold more of them, wasn\u0027t asked") | not)); '
+
 # For jq: a result names nothing that somebody still has to do. Only fields
 # made for that are read, never the wording of another.
 jq_owed='def nothing_owed: all(.waiting, .question, .next; IN(null, false, "", [], {})); '
@@ -1142,6 +1149,10 @@ real_path() { cd -P "$1" >/dev/null && pwd -P; }
 
 # --- What the owner answered ---
 
+# For jq: what may be named by this name. koto moves a run that ended aside when its
+# name is used again, and adds _r and a number to that part of the name.
+jq_plain='def plain: split(".") | map(sub("(_r[0-9]+|~[0-9]+)+\\z"; "")) | join("."); '
+
 # This looks at the questions that were answered. An answer counts as read when a
 # decision cites it, made by the session itself or by the one that started it, or
 # when the manager's word names it. Every answer counts, also one that a later one took the place of, and
@@ -1238,11 +1249,16 @@ questions() {
   last_one=$tmp/end.json
   { printf '%s\n' "$1" >"$end" && echo '{"kind":"end","type":"end"}' >"$last_one"; } 2>/dev/null ||
     unsure "the temporary folder can't be written to"
-  # The first grep finds what names it, and the second those without the brace at
-  # their end; both find $end. find ends with 1 when one of them finds nothing in
-  # some files. What can't be read is on standard error.
+  # What a question for a run of its may name: the first part of the run's name, without
+  # what koto adds to one it moves aside. The ID comes last, and only it finds $end.
+  # shellcheck disable=SC2016
+  run jq -Rrn --arg id "$1" "$jq_plain"'([inputs | select(. != "" and . != ".") | split(".")[0] | plain | "\"\(.)", ":\(.)"] | unique[]), $id' \
+    "$tmp/run-names" && mv "$tmp/out" "$tmp/sought" || unsure "koto's list of this session's runs can't be read"
+  # The first grep finds what names it or may be for a run of its, and the second those
+  # without the brace at their end; both find $end. find ends with 1 when one of them
+  # finds nothing in some files. What can't be read is on standard error.
   run find -L "$sessions" "$end" -maxdepth 5 \( -path '*/ctx/koto/decisions/[0-9]*[0-9]' -o -path '*/ctx/koto/decisions/[0-9]*.json' -o -name decisions.end \) \
-    -exec grep -lF -e "$1" {} + -exec grep -LE '\}[[:space:]]*$' {} +
+    -exec grep -lF -f "$tmp/sought" {} + -exec grep -LE '\}[[:space:]]*$' {} +
   [ ! -s "$tmp/err" ] && found_all 2 || unsure "koto's runs can't all be searched for its questions"
   id=$1
   name=anchor-$id
@@ -1271,7 +1287,7 @@ questions() {
         | {q: ., in: input_filename, run: (input_filename | sub("/ctx/koto/decisions/[^/]*$"; "") | sub(".*/"; ""))}]
     # One record in each file: none that holds two makes up for an empty one.
     | if length != $n or (map(.in) | sort) != ($files | split("\n") | map(select(. != "")) | sort) or .[-1].q.kind != "end" then error("odd") else . end
-    | [.[] | select(.q.kind == "escalate")
+    | [.[] | select(.q.kind == "escalate" and ((.run | IN($a, $own[])) or (.q | tojson | contains($id))))
         | if (.q.decider | type) != "object" or any(.q.decider.anchor, .q.decider.harness; type | IN("object", "null") | not)
             or any(.q.written_by, .q.decider.anchor.value, .q.decider.harness.value; type | IN("string", "null") | not)
             or (.q.session | type) != "object" or any(.q.id, .q.session.id; type != "string") then error("odd") else . end
@@ -1279,6 +1295,55 @@ questions() {
         | "\(.q.session.id)/\(.q.id) \(.run)"
         | if test("^[A-Za-z0-9-]{1,80}/[0-9]{12} [A-Za-z0-9_-][A-Za-z0-9._-]*\\z") then . else error("odd") end]
     | unique[], "."' "$@" && mv "$tmp/out" "$tmp/questions" || unsure "its question records can't be fully read"
+  sent_in raised "$id" "$@"
+}
+
+# sent_in NAME ID FILE...: in $tmp/NAME, what these records say of whom a question is
+# for. A line for each: the question, when that was, how, and whom it's for, with a dot
+# after the last line. How is "passed" if the session ID passed the question on, to
+# anybody, "for" and "from" if it's for a session or a run, or was until then, and
+# "back" if the ID has to do with the question being withdrawn. "stop" is a record of
+# the session, or one that names it, that says something else. The last FILE is $last_one.
+sent_in() {
+  [ "$mode" != unread ] || return 0
+  what=$1
+  id=$2
+  shift 2
+  # shellcheck disable=SC2016
+  run jq -rn --arg id "$id" --argjson n "$#" --rawfile names "$tmp/run-names" --rawfile asked "$tmp/questions" "$jq_plain"'
+    def odd: error("odd");
+    def words: type == "string";
+    ("anchor-" + $id) as $a | ($names | split("\n") | map(select(. != "" and . != "."))) as $own | ($own | map(plain)) as $called
+    | ($asked | split("\n") | map(split("/")[0] // "" | select(. != "" and . != "."))) as $ids
+    | [inputs | if type != "object" then odd else . end
+        | {q: ., run: (input_filename | sub("/ctx/koto/(decisions|aimed|copies)/.*"; "") | sub(".*/"; ""))}]
+    | if length != $n or .[-1].q.kind != "end" then odd else .[:-1] end
+    | [.[] | .q as $q | $q.kind as $kind
+        | ((.run | IN($a, $own[])) or $q.written_by == $a
+            or any($q.decider | objects | (.anchor | objects | .value == $a), (.harness | objects | .value == $id); .)) as $by
+        | ($by or ($q | tojson | contains($id)) or any($q.target | objects | .id; IN($ids[]))
+            or any($q | .. | strings | select(test("^(session|anchor):")) | sub("^[a-z]+:"; "") | plain; IN($called[]))) as $its
+        # A question that this moved: whose it is, and whether the session did that.
+        | def aimed: if any($q.target.id, $q.target.decision, $q.time; words | not) then odd else "\($q.target.id)/\($q.target.decision) \($q.time)" end;
+        def moved: if any($q.written_by, $q.decider.anchor.value, $q.decider.harness.value; type | IN("string", "null") | not) then odd
+          else aimed | if $by then "\(.) passed id:-" else empty end end;
+        def held(how; to): to | if words | not then odd elif test("^(session|anchor):") then "\($q | aimed) \(how) \(.)" else empty end;
+        if $kind == "escalate" then
+          (if ($q.subject | type) != "object" then odd else $q.subject end) as $s
+          | (if $its and $s.adopted_from != null then "- - stop id:-" else empty end),
+            ($s.recipient | if . == null then empty elif words | not then odd elif test("^(session|anchor):") then "\($q.session.id)/\($q.id) \($q.time) for \(.)" else empty end)
+        elif $kind == "readdress" then moved, held("for"; $q.subject.recipient)
+        elif $kind == "carried" then
+          moved, held("for"; $q.subject.to), held("from"; $q.subject.from), (if $its then "\(aimed) from anchor:\($a)" else empty end)
+        elif $kind == "answer" and $q.outcome == "withdrawn" then (if $its then "\(aimed) back id:-" else empty end)
+        # None of these says whom a question is for. Any other kind may, one that is
+        # new included.
+        elif ($kind | IN("gate-pass", "judgment", "verdict")) or ($kind == "answer" and $q.outcome == "answered") then empty
+        # koto writes the name of a run in other ways too: alone, or between colons at any place.
+        elif $its or any($q | .. | strings, (objects | keys[]) | split(":")[] | plain; IN($called[])) then "- - stop id:-" else empty end
+        | if test("^([A-Za-z0-9-]{1,80}/[0-9]{12} [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z (for|from|passed|back)|- - stop) [a-z]+:[^ \\p{C}]+\\z") then . else odd end]
+    | unique[], "."' "$@" && mv "$tmp/out" "$tmp/$what" ||
+    unsure "koto's records of who a question is for can't all be read"
 }
 
 # gone_runs ID: no koto run in which the session asked the owner something was
@@ -1290,9 +1355,11 @@ questions() {
 gone_runs() {
   what="koto can't say whether a koto run that asked the owner something is gone"
   slow="$what: that took longer than $limit seconds"
-  run find -L "$sessions" "$end" -maxdepth 6 \( -path '*/ctx/koto/aimed/*/[0-9]*[0-9]' -o -path '*/ctx/koto/aimed/*/[0-9]*.json' -o -name decisions.end \) -print &&
+  run find -L "$sessions" "$end" -maxdepth 6 \( -path '*/ctx/koto/aimed/*/[0-9]*[0-9]' -o -path '*/ctx/koto/aimed/*/[0-9]*.json' \
+    -o -path '*/ctx/koto/copies/*' ! -type d ! -name '*.lock' -o -name decisions.end \) -print &&
     [ ! -s "$tmp/err" ] && found_all 1 || unsure "$what"
   if [ ! -s "$tmp/list" ]; then
+    echo . >"$tmp/readdressed" || unsure "the temporary folder can't be written to"
     slow=
     return 0
   fi
@@ -1309,7 +1376,9 @@ gone_runs() {
   # shellcheck disable=SC2016
   run jq -rn --argjson n "$#" '
     [inputs | if type != "object" or (.kind | type) != "string" then error("odd") else . end
-        | {a: ., in: input_filename, of: (input_filename | sub("/[^/]*\\z"; "") | sub(".*/"; ""))}]
+        | {a: ., in: input_filename, of: (input_filename | sub("/[^/]*\\z"; "") | sub(".*/"; ""))}
+        # A copy lies under the id of whoever made the record.
+        | if .in | test("/ctx/koto/copies/[^/]*/[^/]*\\z") then .of = (.a.target | if type == "object" and (.id | type) == "string" then .id else error("odd") end) else . end]
     | if length != $n or (map(.in) | unique | length) != $n or .[-1].a.kind != "end" then error("odd") else .[:-1] end
     | [.[] | select(.a.kind == "settled-on-intent" or (.a.kind == "answer"
           and (.a.decider | if type == "object" and (.kind | type) == "string" then .kind != "session" else error("odd") end)))
@@ -1317,6 +1386,8 @@ gone_runs() {
         | "\(.of)/\(.a.subject.id) \(.a.subject.session) \(.a.time | if type == "string" and test("^[0-9TZ:.-]+\\z") then . else "?" end)"
         | if test("^[A-Za-z0-9-]{1,80}/[0-9]{12} [A-Za-z0-9_-][A-Za-z0-9._-]* [^ ]+\\z") then . else error("odd") end]
     | unique[], "."' "$@" && mv "$tmp/out" "$tmp/answered" || unsure "$what"
+  sent_in readdressed "$asker" "$@"
+  what="koto can't say whether a koto run that asked the owner something is gone"
   q=
   { true >"$tmp/list"; } 2>/dev/null || unsure "the temporary folder can't be written to"
   while IFS=' ' read -r q name _ && [ "$q" != . ]; do
@@ -1453,10 +1524,10 @@ starter_runs() {
 # modes over and last ask for this machine's copy, and koto names that in an entry of
 # its own, which is expected then.
 answers_to() {
-  ask_koto decisions history "$1" && mv "$tmp/out" "$tmp/history" || unsure "koto can't say what became of a question it asked"
+  ask_koto decisions history "$1" && mv "$tmp/out" "$tmp/history" || unsure "koto can't say what became of a question it asked: $1"
   [ -n "$here" ] && here=true || here=false
   # shellcheck disable=SC2016
-  run jq -crs --arg q "$1" --argjson here "$here" --arg nevers "$nevers" --arg named "$named" --arg d "$dispatcher" --rawfile readers "$tmp/readers" --rawfile showable "$tmp/showable" "$jq_time"'
+  run jq -crs --arg q "$1" --argjson here "$here" --arg nevers "$nevers" --arg named "$named" --arg d "$dispatcher" --rawfile readers "$tmp/readers" --rawfile showable "$tmp/showable" "$jq_time$jq_unread"'
     def odd: error("odd");
     def id: type == "string" and test("^[0-9]{12}\\z");
     def name: type == "string" and test("^[A-Za-z0-9_-][A-Za-z0-9._-]*\\z");
@@ -1468,10 +1539,7 @@ answers_to() {
         or (.entries | type) != "array" or any(.entries[]; type != "object"
           # Nothing is known about any other kind of entry.
           or (.entry | IN("raise", "answer", "pass-up", "attempt", "citing", "carried", "moot", "settled-on-intent", "unreadable") | not)) then odd else . end
-    | (if has("unread") then .unread else [] end) as $u
-    | if ($u | type) != "array" or any($u[]; type != "object" or keys != ["machine", "part", "reason"] or any(.[]; type != "string")) then odd else . end
-    | [$u[] | select(($here and .machine == "machine not known" and (.part | startswith("records aimed at questions of "))
-        and .reason == "the store is local here, so the bucket, which may hold more of them, wasn\u0027t asked") | not)] as $u
+    | unread_parts($here) as $u
     | [.entries[] | select(.entry == "answer")] as $answers
     | [.entries[] | select(.entry == "settled-on-intent")] as $settled
     | if any($answers[]; (places | not) or (.counted | type) != "boolean" or (.governs | type) != "boolean" or (.decider | type) != "object" or (.decider.kind | type) != "string"
@@ -1507,7 +1575,7 @@ answers_to() {
         # Not the owner: only sessions were asked, and only sessions answered.
         if (.addressees | length) > 0 and all(.addressees[]; .kind == "session") and all($answers[]; .decider.kind == "session") and $settled == []
           then "session" else "owner" end
-      end' "$tmp/history" || unsure "koto can't say what became of a question it asked"
+      end' "$tmp/history" || unsure "koto can't say what became of a question it asked: $1"
   asked=
   while IFS= read -r asked; do
     case $asked in "{"* | hidden) ;; *) break ;; esac
@@ -1515,14 +1583,152 @@ answers_to() {
     [ "$mode" = unread ] || unfinished "the owner answered a question it asked, and nobody has read that; finished.sh shows the answer"
     printf '%s\n' "$asked"
   done <"$tmp/out"
+  case $mode:$asked in unread:*) ;; *:session | *:owner) stands "$1" "a question it asked" ;; esac
   case $asked in
   session) ;;
   owner) asked_owner=yes ;;
-  open) unfinished "a question it asked is still open" ;;
+  open) unfinished "a question it asked is still open: $1" ;;
   index) unsure "koto's index of answers isn't marked complete" ;;
-  unreadable) unsure "koto can't read all that belongs to a question it asked" ;;
-  *) unsure "koto can't say what became of a question it asked" ;;
+  unreadable) unsure "koto can't read all that belongs to a question it asked: $1" ;;
+  *) unsure "koto can't say what became of a question it asked: $1" ;;
   esac
+}
+
+# --- Questions that it passed on, or that wait on it ---
+
+# passed_on ID: no question that the session passed on is open, and none that waits on
+# it or on a run of its. koto is asked about each of them, and only about those. Comes
+# after owner_answers, which looks at the questions it asked itself.
+passed_on() {
+  slow="looking at the questions that it passed on, or that wait on it, took longer than $limit seconds"
+  what="koto's records of who a question is for can't all be read"
+  # A run that has exactly that name counts as the one that's meant. One that may have
+  # had it is looked at more closely.
+  # shellcheck disable=SC2016
+  run jq -nr --arg a "anchor-$1" --rawfile raised "$tmp/raised" --rawfile sent "$tmp/readdressed" --rawfile names "$tmp/run-names" \
+    --rawfile asked "$tmp/questions" "$jq_plain"'
+    def whole: if test("(^|\n)\\.\n\\z") then split("\n")[:-2] else error("odd") end;
+    ($names | whole + [$a] | unique) as $own | ($asked | whole | map(split(" ")[0])) as $asked
+    | ($raised | whole) + ($sent | whole) | map(split(" ") | {q: .[0], at: .[1], how: .[2], to: .[3]})
+    | [.[] | select(.q | IN($asked[]) | not)
+        | if .how | IN("stop", "passed", "back") then "\(.q) \(.how)"
+          elif .how | IN("for", "from") | not then empty
+          else (.to | sub("^[a-z]+:"; "")) as $to | .at as $at | "\(.q) \(.how)" as $q
+            | if $to | IN($own[], $a[7:]) then $q
+              else $own[] | select(startswith("anchor-") | not) | select(plain == ($to | plain)) | "\($q) \($at) \($to) \(.)" end end]
+    | unique | sort_by(split(" ")[1] as $how | ["stop", "passed", "for", "from", "back"] | index($how)) | .[], "."' && mv "$tmp/out" "$tmp/sent" || unsure "$what"
+  seen_questions=" "
+  q=
+  while IFS=' ' read -r q how_so at whom name && [ "$q" != . ]; do
+    [ "$how_so" != stop ] || kept "koto has a record of its, or one that names it, of a kind that only a person can judge"
+    case $seen_questions in *" $q "*) continue ;; esac
+    [ -z "$name" ] || meant "$at" "$whom" "$name" || continue
+    seen_questions="$seen_questions$q "
+    case $how_so in
+    passed) settled "$q" "a question it passed on" ;;
+    from) settled "$q" "a question that waited on it" ;;
+    back) settled "$q" "a withdrawn question" ;;
+    *) settled "$q" "a question that waits on it" ;;
+    esac
+  done <"$tmp/sent"
+  [ "$q" = . ] || unsure "$what"
+  slow=
+}
+
+# born RUN: when it began, in $out. Fails if there's no such run.
+born() {
+  f=$sessions/$1/koto-$1.state.jsonl
+  [ -e "$f" ] || [ -L "$f" ] || return 1
+  run head -n 1 "$f" && mv "$tmp/out" "$tmp/first" &&
+    word jq -r 'if (.created_at | type) == "string" and (.created_at | test("^[0-9TZ:.-]+\\z")) then .created_at else error("odd") end' "$tmp/first" ||
+    unsure "koto's log of a run that a question may wait on can't be read"
+}
+# meant TIME NAME RUN: a question from that TIME is for NAME, and RUN, whose name only
+# begins like that, may be the one that's meant. It isn't when it began later, or when
+# another run has exactly that name and is older than the question.
+meant() {
+  holder=
+  ! born "$2" || holder=$out
+  born "$3" || unsure "koto's log of a run that a question may wait on can't be read"
+  # shellcheck disable=SC2016
+  word jq -nr --arg at "$1" --arg holder "$holder" --arg run "$out" "$jq_time"'
+    if ($holder != "" and ($holder | t) < ($at | t)) or ($run | t) > ($at | t) then "no" else "yes" end' ||
+    unsure "koto's log of a run that a question may wait on can't be read"
+  [ "$out" = yes ]
+}
+
+# settled QUESTION WHAT: it was answered, by whoever it was for in the end. WHAT is how
+# the reason names it, and the question's id comes after that.
+settled() {
+  if ! ask_koto decisions history "$1"; then
+    word jq -rs 'if length == 1 and (.[0] | type) == "object" and .[0].code == "decision_not_found" then "gone" else error("odd") end' "$tmp/out" ||
+      unsure "koto can't say what became of $2: $1"
+    answered_since "$1" "$2"
+    return
+  fi
+  mv "$tmp/out" "$tmp/history" || unsure "the temporary folder can't be written to"
+  [ -n "$here" ] && here=true || here=false
+  # shellcheck disable=SC2016
+  word jq -rs --arg q "$1" --argjson here "$here" "$jq_unread"'
+    if length != 1 then error("odd") else .[0] end
+    | if type != "object" or .v != 1 or .identity != $q or (.open | type) != "boolean"
+        or any(.addressees, .entries; type != "array") or .addressees == [] or any(.addressees[], .entries[]; type != "object")
+        or any(.addressees[]; .kind | IN("session", "anchor", "person") | not) then error("odd") else . end
+    | unread_parts($here) as $u
+    | [.entries[] | select(.entry == "answer" and .governs == true)] as $now
+    | if $u != [] or any(.entries[]; .entry == "unreadable") then "unreadable"
+      elif .open then "open"
+      elif .closed_by == null and ($now | length) == 1 and $now[0].outcome == "answered" and $now[0].decider.kind == "session"
+        and any(.addressees[]; .kind == "person") then "other"
+      else "closed" end' "$tmp/history" || unsure "koto can't say what became of $2: $1"
+  case $out in
+  closed) stands "$1" "$2" ;;
+  open) unfinished "$2 is still open: $1" ;;
+  other) kept "$2 was for the owner, and somebody else answered it: $1" ;;
+  *) unsure "koto can't read all that belongs to $2: $1" ;;
+  esac
+}
+
+# stands QUESTION WHAT: the closed question in $tmp/history was answered, and the answer
+# doesn't depend on anything else. Any other end keeps the session.
+stands() {
+  # shellcheck disable=SC2016
+  word jq -r '[.entries[] | select(.entry == "answer" and .governs == true)] as $now
+    | if .closed_by != null then "closed"
+      elif ($now | length) != 1 or $now[0].counted != true or ($now[0].decider | type) != "object" or ($now[0].decider.kind | type) != "string" then error("odd")
+      elif $now[0].outcome | IN("answered", "withdrawn", "settled") then $now[0].outcome else error("odd") end' "$tmp/history" ||
+    unsure "koto can't say how $2 was closed: $1"
+  case $out in
+  answered) ;;
+  settled) kept "$2 was settled by another decision: $1" ;;
+  *) kept "$2 was closed without an answer: $1" ;;
+  esac
+}
+
+# answered_since QUESTION WHAT: the run that asked isn't here any more, and koto itself
+# still shows an answer of the owner's to exactly this question, checked and in effect.
+# It's kept with the session in which the owner gave it.
+answered_since() {
+  for f in "$sessions"/*/ctx/koto/aimed/"${1%/*}"/[0-9]*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    case $f in *.lock) continue ;; esac
+    # shellcheck disable=SC2016
+    word jq -rs --arg d "${1#*/}" 'if length != 1 then error("odd") else .[0] end
+      | if .kind == "answer" and .decider.kind == "person" and .target.decision == $d then "yes" else "no" end' "$f" ||
+      unsure "koto's records of who a question is for can't all be read"
+    [ "$out" = yes ] || continue
+    name=${f%/ctx/koto/aimed/*}
+    name=${name##*/}
+    ask_koto decisions list "$name" --format v1 || unsure "koto can't say what became of $2: $1"
+    # shellcheck disable=SC2016
+    word jq -rs --arg s "$name" --arg q "$1" 'if length != 1 or .[0].v != 1 or .[0].session != $s or (.[0].decisions | type) != "array" then error("odd") else .[0] end
+      | if any(.decisions[]; .decision.kind == "answer" and .decision.outcome == "answered" and .decision.decider.kind == "person"
+          and "\(.decision.target.id)/\(.decision.target.decision)" == $q
+          and .counted == true and .governs == true and .reading == "verified" and .status == "in-effect") then "yes" else "no" end' "$tmp/out" ||
+      unsure "koto can't say what became of $2: $1"
+    [ "$out" != yes ] || return 0
+  done
+  kept "the run that asked is gone, and koto shows no answer of the owner's to $2: $1"
 }
 
 # --- Whether its run stayed on this machine ---
@@ -2098,6 +2304,7 @@ check() {
   not_needed "$job" "a koto run in its job folder hasn't ended" "its job folder"
   nothing_mounted
   owner_answers "$id"
+  passed_on "$id"
   [ "$mode" != over ] || return 0
   no_questions "$id"
   [ "$mode" != last ] || return 0

@@ -82,7 +82,7 @@ case "$1 $2" in
   case $3 in */.claude/jobs/*) [ -e "$f/needed.job" ] && n=needed.job ;; esac
   ;;
 "config get") n=backend; [ "$3" = machine.name ] && n=machine ;;
-"decisions list") n=word ;;
+"decisions list") n=word; [ -e "$f/$n.$3" ] && n=$n.$3 ;;
 "decisions copies") n=copies ;;
 "decisions open") n=questions; [ -e "$f/$n.$4" ] && n=$n.$4 ;;
 "decisions history") n=history; q=$n.$(printf '%s' "$3" | /usr/bin/tr / .); [ -e "$f/$q" ] && n=$q ;;
@@ -421,9 +421,12 @@ not="not finished:"
 # log_of RUN [FILTER]: koto's log of RUN, begun on this machine; FILTER changes it.
 log_of() {
   mkdir -p "$home/.koto/sessions/$1"
-  jq -nc '{schema_version: 1, workflow: "x"}, {seq: 1, type: "workflow_initialized", payload: {machine: "here"}}, {seq: 2, type: "transitioned", payload: {}}' |
+  # In the cases, the manager's session has the id id-m, and any other its name after id-.
+  jq -nc --arg r "$1" --arg m "anchor-$M" '{schema_version: 1, workflow: "x", session_id: (if $r == $m then "id-m" else "id-\($r)" end)}, {seq: 1, type: "workflow_initialized", payload: {machine: "here"}}, {seq: 2, type: "transitioned", payload: {}}' |
     jq -c "${2:-.}" >"$home/.koto/sessions/$1/koto-$1.state.jsonl"
 }
+# begun RUN TIME: its log, with the time when it began.
+begun() { log_of "$1" "if .schema_version then .created_at = \"$2\" else . end"; }
 # asks RUN [WHO [WRITER]]: a question in RUN, to the owner or to WHO, as koto keeps
 # it, and its history with nothing after it. Its files are $asked and $history. The
 # logs are here, and the list of runs that continued elsewhere is empty.
@@ -457,7 +460,8 @@ cites() {
 # settles TIME: the question was settled from what the owner had said before.
 settles() {
   edit "$history" '.open = false | .standing = "settled-on-intent" | .entries += [{entry: "settled-on-intent", id: "000000000009", session: $s, session_id: "id-m",
-    counted: true, words: "go on", at: "x", time: $at, decider: {kind: "session"}}]' --arg s "anchor-$M" --arg at "$1"
+    counted: true, words: "go on", at: "x", time: $at, decider: {kind: "session"}}]
+    | .closed_by = {kind: "settled-on-intent", session: $s, id: "000000000009", written_by: $s, time: $at}' --arg s "anchor-$M" --arg at "$1"
 }
 # removed RUN [RECIPIENT [KIND]]: the session asked something in RUN, somebody of KIND
 # answered it in the manager's anchor, and RUN isn't here any more. koto has a copy of
@@ -468,7 +472,7 @@ removed() {
   mkdir -p "$aimed"
   aimed=$aimed/000000000009
   jq -nc --arg r "$1" --arg k "${3-person}" '{v: 1, id: "000000000009", kind: "answer", outcome: "answered", subject: {session: $r, id: "000000000002"},
-    decider: {kind: $k}, time: "2026-01-02T11:00:00.5Z"}' >"$aimed"
+    target: {id: "id-\($r)", decision: "000000000002"}, decider: {kind: $k}, time: "2026-01-02T11:00:00.5Z"}' >"$aimed"
   jq -nc --arg r "$1" --arg d "anchor-$M" --arg to "${2-person:owner}" '{v: 1, session: $d, accepted: [{identity: "id-\($r)/000000000002", source: "copy", open: false,
     record: {kind: "escalate", subject: {recipient: $to}}}], conflicting: [], unlinked: [], unread: [], unreadable: [], invalid: [], missing: []}' >"$copies"
   runs_away=$home/.config/tsukumogami/runs-continued-elsewhere
@@ -480,8 +484,64 @@ aimed_in() {
   aimed=$home/.koto/sessions/$1/ctx/koto/aimed/id-q
   mkdir -p "$aimed"
   aimed=$aimed/000000000004
-  jq -nc --arg k "${2-answer}" '{v: 1, id: "000000000004", kind: $k, outcome: "passed", subject: {session: "q", id: "000000000002", recipient: "person:owner"},
-    decider: {kind: "session"}, time: "2026-01-02T10:40:00.5Z"}' >"$aimed"
+  jq -nc --arg k "${2-answer}" '{v: 1, id: "000000000004", kind: $k, outcome: (if $k == "answer" then "answered" else "passed" end), subject: {session: "q", id: "000000000002", recipient: "person:owner"},
+    target: {id: "q", decision: "000000000002"}, decider: {kind: "session"}, time: "2026-01-02T10:40:00.5Z"}' >"$aimed"
+}
+# passes RUN [WRITER [ASKER]]: the question of ASKER, $C, is passed on to the owner in
+# RUN, by the session WRITER, $W, or by nobody that the record names.
+passes() {
+  local asker=${3:-anchor-$C}
+  aimed=$home/.koto/sessions/$1/ctx/koto/aimed/id-$asker
+  mkdir -p "$aimed"
+  aimed=$aimed/000000000004
+  jq -nc --arg r "$asker" --arg w "${2-$W}" '{v: 1, id: "000000000004", kind: "readdress", outcome: "passed", subject: {recipient: "person:owner"},
+    target: {id: "id-\($r)", decision: "000000000002"}, time: "2026-01-02T10:40:00.5Z"}
+    | if $w == "" then . else .written_by = "anchor-" + $w | .decider = {kind: "session", anchor: {value: .written_by}, harness: {value: $w}} end' >"$aimed"
+}
+# passed_and_gone: it passed on a question of $C, which isn't here any more.
+passed_and_gone() {
+  asks "anchor-$C" person:owner "$C"
+  passes "$O"
+  rm -r "$home/.koto/sessions/anchor-$C"
+  echo '{"code": "decision_not_found", "command": "decisions history", "error": "made up"}' >"$history"
+  echo 2 >"$history.rc"
+}
+# shown_answered: koto shows the owner's answer to it where it was given.
+shown_answered() {
+  removed "anchor-$C"
+  # That list has only the questions of the session itself.
+  edit "$copies" ".accepted = []"
+  edit "$fake/word" '.decisions += [{id: "000000000009", status: "in-effect", counted: true, governs: true, reading: "verified", decision: {id: "000000000009",
+    kind: "answer", outcome: "answered", subject: {}, decider: {kind: "person"}, time: "2026-01-02T11:00:00.5Z", target: {id: "id-anchor-\($c)", decision: "000000000002"}}}]' --arg c "$C"
+}
+# carries RUN TO [WRITER [ASKER]]: the same, but it's carried from somebody to TO.
+carries() {
+  passes "$1" "${3-$W}" "${4-}"
+  edit "$aimed" '.kind = "carried" | .outcome = "carried" | .subject = {from: "anchor:x", to: $to, reason: "made up"}' --arg to "$2"
+}
+# closed HOW BY: the session BY closed the question in $history without an answer.
+closed() {
+  edit "$history" '"2026-01-02T11:00:00Z" as $at | .open = false | .standing = $how
+    | .closed_by = {kind: $how, session: $by, id: "000000000009", written_by: $by, time: $at}
+    | .entries += [{entry: $how, id: "000000000009", session: $by, session_id: "id-m", counted: true, words: "go on", at: "x", time: $at, decider: {kind: "session"}}]'     --arg how "$1" --arg by "$2"
+}
+# withdrawn [REASON [RUN]]: the last question asked was withdrawn, in its run or in RUN.
+withdrawn() {
+  local r=${asked%/ctx/koto/*}
+  r=${r##*/}
+  aimed=$home/.koto/sessions/${2-$r}/ctx/koto/aimed/id-$r
+  mkdir -p "$aimed"
+  aimed=$aimed/000000000009
+  jq -nc --arg r "$r" --arg in "${2-$r}" --arg why "${1-made up}" '{v: 1, id: "000000000009", kind: "answer", outcome: "withdrawn", session: {name: $in, id: "id-\($in)"},
+    subject: {session: $r, id: "000000000002"}, target: {id: "id-\($r)", decision: "000000000002"}, reason: $why, decider: {kind: "session"}, time: "2026-01-02T11:00:00Z"}' >"$aimed"
+  edit "$history" '{entry: "answer", id: "000000000009", session: $in, session_id: "id-\($in)", outcome: "withdrawn", counted: true, governs: true, text: null, reading: "session",
+    time: "2026-01-02T11:00:00Z", decider: {kind: "session"}} as $a | .open = false | .standing = "withdrawn" | .answer = $a | .entries += [$a]' --arg in "${2-$r}"
+}
+# noted RUN BODY: one more record in RUN, which names the session.
+noted() {
+  mkdir -p "$home/.koto/sessions/$1/ctx/koto/decisions"
+  jq -nc --arg w "$O" '{v: 1, id: "000000000007", session: {name: "x", id: "id-x"}, subject: {what: $w}, time: "2026-01-02T10:40:00.5Z"} | '"$2" >"$home/.koto/sessions/$1/ctx/koto/decisions/000000000007"
+  [ "$(jq -r .id "$home/.koto/sessions/$1/ctx/koto/decisions/000000000007" 2>&1)" = 000000000007 ] || fail "the case can't be set up: its record isn't there"
 }
 # passed_up: the session asked its starter, which passed that up to the owner, in
 # $aimed, and then answered it.
@@ -2069,7 +2129,7 @@ $oldest"'
       mode_case "$m" "$n not counted, and none is in effect" 2 "$open" \
         "$where; answers $t1; word_says 000000000009; edit \"\$history\" '.open = true | .answer = null | .entries[-1] += {counted: false, governs: false}'"
       mode_case "$m" "$n still open" 2 "$open" "$where; word_says"
-      mode_case "$m" "$n withdrawn without an answer" 0 "finished:" "$where; edit \"\$history\" '.open = false'; word_says"
+      mode_case "$m" "$n withdrawn without an answer" 2 "kept: a question it asked was closed without an answer" "$where; withdrawn; word_says"
       # A closed request says nothing about the answer, nor where the run went on.
       mode_case "$m" "$n a closed request and no word" 2 "$unread" "request closed; $where; answers $t1"
       mode_case "$m" "$n a closed request, and cited" 2 "$unconfirmed" "request closed; $where; answers $t1; cites \"\$O\""
@@ -2109,14 +2169,14 @@ $oldest"'
     for to in person:owner "session:anchor-$M"; do
       n="a question to ${to%%:*}, settled from the owner's words:"
       mode_case "$m" "$n the word doesn't name it" 2 "$unread" "asks \"\$O\" $to; settles $t1; word_says"
-      mode_case "$m" "$n the word names it" 0 "finished:" "asks \"\$O\" $to; settles $t1; word_says 000000000009"
-      mode_case "$m" "$n cited" 0 "finished:" "asks \"\$O\" $to; settles $t1; cites \"\$O\"; word_says"
-      mode_case "$m" "$n cited, and nobody confirmed anything" 2 "$unconfirmed" "asks \"\$O\" $to; settles $t1; cites \"\$O\""
+      mode_case "$m" "$n the word names it" 2 "kept: a question it asked was closed without an answer" "asks \"\$O\" $to; settles $t1; word_says 000000000009"
+      mode_case "$m" "$n cited" 2 "kept: a question it asked was closed without an answer" "asks \"\$O\" $to; settles $t1; cites \"\$O\"; word_says"
+      mode_case "$m" "$n cited, and nobody confirmed anything" 2 "kept: a question it asked was closed without an answer" "asks \"\$O\" $to; settles $t1; cites \"\$O\""
     done
     for odd in '.words = 3' 'del(.id)' '.session = "../x"' '.session_id = null' '.time = "x"'; do
       mode_case "$m" "a question settled from the owner's words, with $odd" 2 "$unsure" "asks \"\$O\"; settles $t1; word_says 000000000009; edit \"\$history\" '.entries[-1] |= ($odd)'"
     done
-    mode_case "$m" "a question that nobody needs answered any more" 0 "finished:" "asks \"\$O\"; edit \"\$history\" '.open = false | .entries += [{entry: \"moot\"}]'; word_says"
+    mode_case "$m" "a question that nobody needs answered any more" 2 "kept: a question it asked was closed without an answer" "asks \"\$O\"; closed moot \"anchor-\$M\"; word_says"
     for odd in '.text = 3' '.option = {}' '.meaning = ["x"]' '.id = "000000000009\n"' '.session_id = "id-m\n"'; do
       mode_case "$m" "an answer with $odd" 2 "$unsure" "asks \"\$O\"; answers $t1; word_says 000000000009; edit \"\$history\" '.entries[-1] |= ($odd) | .answer = .entries[-1]'"
     done
@@ -4557,6 +4617,157 @@ END
   rm "$root"/.niwa/sessions/*.json
   run finished-list.sh
   refuses "no session records"
+
+  # Questions that it passed on, or that wait on it. The session $C asked them.
+  for m in over late last full; do
+    waits="a question that waits on it"
+    passed="a question it passed on"
+    records="$unsure koto's records of who a question is for can't all be read"
+    gone_kept="kept: the run that asked is gone, and koto shows no answer of the owner's to $passed"
+    withdrew="a withdrawn question"
+    person="kept: koto has a record of its, or one that names it, of a kind that only a person can judge"
+    mode_case "$m" "a question waits on it" 2 "$not $waits is still open" 'asks "anchor-$C" "session:$O" "$C"'
+    mode_case "$m" "it passed a question on" 2 "$not $passed is still open" 'asks "anchor-$C" "session:$O" "$C"; passes "$O"'
+    mode_case "$m" "who asked is gone, and nobody answered" 2 "$gone_kept" 'passed_and_gone'
+    mode_case "$m" "it carried a question on" 2 "$not $passed is still open" 'asks "anchor-$C" "session:$O" "$C"; carries "$O" "session:anchor-$B"'
+    mode_case "$m" "a question was carried to it by a third session" 2 "$not $waits is still open" 'asks "anchor-$C" "session:anchor-$B" "$C"; carries "anchor-$A" "session:$O" "$A"'
+    mode_case "$m" "a record of a kind that isn't known" 2 "$person" 'noted "$O" ".kind = \"new\""'
+    mode_case "$m" "a record of no kind" 2 "$unsure its question records can't be fully read" 'noted "$O" .'
+    # The rest is the same for every mode, so two of them do.
+    case $m in over | late) ;; *) continue ;; esac
+    mode_case "$m" "a question waits on it, by its own id" 2 "$not $waits is still open" 'asks "anchor-$C" "anchor:$W" "$C"'
+    mode_case "$m" "a question waits on a run of its" 2 "$not $waits is still open" 'in_unit mine; log_of mine; asks "anchor-$C" session:mine "$C"'
+    mode_case "$m" "a question waits on somebody else" 0 "finished:" 'asks "anchor-$C" "session:anchor-$B" "$C"'
+    mode_case "$m" "a question that waited on it, answered by a session" 0 "finished:" 'asks "anchor-$C" "session:$O" "$C"; answers 2026-01-02T11:00:00Z session'
+    mode_case "$m" "it passed a question on, and the owner answered" 0 "finished:" 'asks "anchor-$C" person:owner "$C"; passes "$O"; answers 2026-01-02T11:00:00Z'
+    mode_case "$m" "it passed a question on to the owner, and a session answered" 2 "kept: $passed was for the owner, and somebody else answered it" \
+      'asks "anchor-$C" person:owner "$C"; passes "$O"; answers 2026-01-02T11:00:00Z session'
+    mode_case "$m" "it passed a question on in a run of its" 2 "$not $passed is still open" 'in_unit mine; log_of mine; asks "anchor-$C" person:owner "$C"; passes mine "" ""'
+    for who in '.written_by = $w' '.decider.anchor.value = $w' '.decider.harness.value = ($w | ltrimstr("anchor-"))'; do
+      mode_case "$m" "it passed a question on in somebody else's run: $who" 2 "$not $passed is still open" \
+        "asks \"anchor-\$C\" person:owner \"\$C\"; passes \"anchor-\$B\" \"\" \"\"; edit \"\$aimed\" '$who' --arg w \"\$O\""
+    done
+    mode_case "$m" "somebody else passed a question on" 0 "finished:" 'asks "anchor-$C" person:owner "$C"; passes "anchor-$B" "$B"'
+    mode_case "$m" "it carried a question on, and who asked is gone" 2 "$gone_kept" 'passed_and_gone; carries "$O" "session:anchor-$B"'
+    mode_case "$m" "it carried a question on, and that was answered" 0 "finished:" 'asks "anchor-$C" "session:$O" "$C"; carries "$O" "session:anchor-$B"; answers 2026-01-02T11:00:00Z session'
+    mode_case "$m" "a question was carried to a run of its" 2 "$not $waits is still open" 'in_unit mine; log_of mine; asks "anchor-$C" "session:anchor-$B" "$C"; carries "anchor-$B" session:mine "$B"'
+    mode_case "$m" "a question was carried away from it" 2 "$not a question that waited on it is still open" \
+      'asks "anchor-$C" "session:anchor-$B" "$C"; carries "anchor-$A" "session:anchor-$B" "$A"; edit "$aimed" ".subject.from = \"anchor:\" + \$w" --arg w "$O"'
+    mode_case "$m" "a question was carried by one that stood for it" 2 "$not a question that waited on it is still open" \
+      'asks "anchor-$C" "session:anchor-$B" "$C"; carries "anchor-$A" "session:anchor-$B" "$A"; edit "$aimed" ".subject.stood_for = \$w" --arg w "$O"'
+    mode_case "$m" "somebody else carried a question on" 0 "finished:" 'asks "anchor-$C" "session:anchor-$B" "$C"; carries "anchor-$B" "session:anchor-$M" "$B"'
+    mode_case "$m" "it carried a question on, and that's a copy in a third folder" 2 "$not $passed is still open" \
+      'asks "anchor-$C" "session:$O" "$C"; carries "$O" "session:anchor-$B"; mkdir -p "${aimed%/aimed/*}/copies/id-y"; mv "$aimed" "${aimed%/aimed/*}/copies/id-y/000000000004"'
+    mode_case "$m" "something else is in that third folder" 2 "$unsure" 'mkdir -p "$home/.koto/sessions/anchor-$C/ctx/koto/copies/id-y"; echo "{}" >"$home/.koto/sessions/anchor-$C/ctx/koto/copies/id-y/x"'
+    for odd in '.subject.to = 3' 'del(.subject.to)' '.subject.from = 3' '.subject = ["x"]' '.target = null'; do
+      mode_case "$m" "a carried question, with $odd" 2 "$records" "asks \"anchor-\$C\" \"session:\$O\" \"\$C\"; carries \"\$O\" \"session:anchor-\$B\"; edit \"\$aimed\" '$odd'"
+    done
+    for odd in '.subject.recipient = [.subject.recipient]' '.subject = [.subject.recipient]'; do
+      mode_case "$m" "a question that waits on it, with $odd" 2 "$records" "asks \"anchor-\$C\" \"session:\$O\" \"\$C\"; edit \"\$asked\" '$odd'"
+    done
+    # Only some kinds of records are known to say nothing of a question.
+    for kind in gate-pass judgment verdict; do
+      mode_case "$m" "a record of the kind $kind" 0 "finished:" "noted \"\$O\" '.kind = \"$kind\"'"
+    done
+    for kind in new moot settled-on-intent accept reverse; do
+      mode_case "$m" "its record of the kind $kind" 2 "$person" "noted \"\$O\" '.kind = \"$kind\"'"
+      mode_case "$m" "another's record of the kind $kind, which names it" 2 "$person" "noted other '.kind = \"$kind\"'"
+      mode_case "$m" "another's record of the kind $kind, which doesn't" 0 "finished:" "noted other '.kind = \"$kind\" | .subject = {}'"
+      # The older look at the owner's answers comes before this one.
+      [ "$kind" = settled-on-intent ] || mode_case "$m" "its record of the kind $kind about a question" 2 "$person" "asks \"anchor-\$C\" person:owner \"\$C\"; passes \"\$O\"; edit \"\$aimed\" '.kind = \"$kind\"'"
+    done
+    mode_case "$m" "another's record of no kind, which names it" 2 "$unsure its question records can't be fully read" 'noted other .'
+    mode_case "$m" "a record of its about a question, of no kind" 2 "$unsure" 'asks "anchor-$C" person:owner "$C"; passes "$O"; edit "$aimed" "del(.kind)"'
+    mode_case "$m" "an answer with an outcome that isn't known" 2 "$person" 'aimed_in "anchor-$W"; edit "$aimed" ".outcome = \"passed\""'
+    mode_case "$m" "an answer that rests on another one" 2 "$person" 'noted "$O" ".kind = \"answer\" | .outcome = \"settled\""'
+    mode_case "$m" "a question that it took over" 2 "$person" 'asks "$O"; edit "$asked" ".subject.adopted_from = \"id-x/000000000002\""; answers 2026-01-02T11:00:00Z; word_says 000000000009'
+    mode_case "$m" "it passed two questions on, and one is open" 2 "$not $passed is still open" \
+      'asks "anchor-$C" person:owner "$C"; passes "$O"; answers 2026-01-02T11:00:00Z; asks other person:owner "$C"; passes "$O" "$W" other'
+    for odd in 'del(.target)' '.target.id = 3' '.target.decision = "x"' '.subject.recipient = 3' 'del(.subject)' '.time = "x"' '.written_by = 3' '.decider.harness.value = []'; do
+      mode_case "$m" "a question passed on, with $odd" 2 "$records" "asks \"anchor-\$C\" person:owner \"\$C\"; passes \"\$O\"; edit \"\$aimed\" '$odd'"
+    done
+    mode_case "$m" "a question that waits on it, with an odd id" 2 "$records" 'asks "anchor-$C" "session:$O" "$C"; edit "$asked" ".session.id = \"a b\""'
+    mode_case "$m" "koto can't say what became of it" 2 "$unsure koto can't say what became of $passed" 'asks "anchor-$C" person:owner "$C"; passes "$O"; echo 1 >"$history.rc"'
+    for odd in '.open = 3' '.identity = "x"' '.v = 2' '.addressees = []' '.addressees[0].kind = "new"' '.entries = {}'; do
+      mode_case "$m" "what became of it, with $odd" 2 "$unsure koto can't say what became of $passed" "asks \"anchor-\$C\" person:owner \"\$C\"; passes \"\$O\"; edit \"\$history\" '$odd'"
+    done
+    mode_case "$m" "koto can't read all of it" 2 "$unsure koto can't read all that belongs to $passed" \
+      'asks "anchor-$C" person:owner "$C"; passes "$O"; answers 2026-01-02T11:00:00Z; edit "$history" ".unread = [{machine: \"m\", part: \"p\", reason: \"r\"}]"'
+
+    mode_case "$m" "koto hangs at what became of it" 2 "$unsure looking at the questions that it passed on, or that wait on it, took longer than" \
+      'asks "anchor-$C" person:owner "$C"; passes "$O"; : >"$history.hang"'
+    # The text of a question isn't told, also when the look at it fails.
+    mode_case "$m" "a question for it, half of it readable" 2 "$unsure koto can't say what became of $waits" \
+      'asks "anchor-$C" "session:$O" "$C"; printf "{\"v\": 1, \"words\": \"some secret words\"" >"$history"'
+
+    # The run that asked is gone.
+    mode_case "$m" "who asked is gone, and koto says something else" 2 "$unsure koto can't say what became of $passed" 'passed_and_gone; edit "$history" ".code = \"x\""'
+    mode_case "$m" "who asked is gone, and the owner answered" 0 "finished:" 'passed_and_gone; shown_answered; word_says 000000000009'
+    for odd in '.reading = "unverified"' '.status = "reversed"' '.governs = false' '.counted = false' '.decision.outcome = "withdrawn"' '.decision.decider.kind = "session"' '.decision.target.decision = "000000000003"' '.decision.target.id = "x"'; do
+      mode_case "$m" "who asked is gone, and the answer has $odd" 2 "$gone_kept" "passed_and_gone; shown_answered; edit \"\$fake/word\" '.decisions[-1] |= ($odd)'; word_says 000000000009"
+    done
+
+    # A run that was moved aside since: the question names it as it was called then.
+    moved='in_unit mine_r1.sub; begun mine_r1.sub 2026-01-02T09:00:00Z; asks "anchor-$C" session:mine.sub "$C"'
+    mode_case "$m" "a question waits on a run that was moved aside" 2 "$not $waits is still open" "$moved"
+    mode_case "$m" "the same, and a newer run has the name" 2 "$not $waits is still open" "$moved; begun mine.sub 2026-01-02T10:45:00Z"
+    mode_case "$m" "the same, and an older run has the name" 0 "finished:" "$moved; begun mine.sub 2026-01-02T10:00:00Z"
+    mode_case "$m" "the same, and the run is newer than the question" 0 "finished:" "$moved; begun mine_r1.sub 2026-01-02T10:45:00Z"
+    mode_case "$m" "the same, answered" 0 "finished:" "$moved; answers 2026-01-02T11:00:00Z session"
+    mode_case "$m" "the same, and its log doesn't say when it began" 2 "$unsure koto's log of a run that a question may wait on can't be read" "$moved; log_of mine_r1.sub"
+    mode_case "$m" "the same, and the other's log doesn't say when it began" 2 "$unsure koto's log of a run that a question may wait on can't be read" "$moved; log_of mine.sub"
+
+    # Closed without an answer.
+    for q in 'asks "$O"' 'asks "anchor-$C" person:owner "$C"; passes "$O"'; do
+      case $q in *passes*) what=$passed ;; *) what="a question it asked" ;; esac
+      for how in moot settled-on-intent; do
+        mode_case "$m" "$what, closed as $how" 2 "kept: $what was closed without an answer" "$q; closed $how \"anchor-\$M\"; word_says 000000000009"
+      done
+      mode_case "$m" "$what, settled by another decision" 2 "kept: $what was settled by another decision" \
+        "$q; answers 2026-01-02T11:00:00Z session; edit \"\$history\" '.entries[-1].outcome = \"settled\"'; word_says 000000000009"
+      mode_case "$m" "$what, closed in a way koto doesn't name" 2 "$unsure koto can't say how $what was closed" "$q; edit \"\$history\" '.open = false'; word_says"
+      mode_case "$m" "$what, withdrawn" 2 "kept: $what was closed without an answer" "$q; withdrawn; word_says"
+    done
+    mode_case "$m" "somebody else's withdrawal that names it" 2 "kept: $withdrew was closed without an answer" 'asks other person:owner "$C"; withdrawn "for $O"'
+    mode_case "$m" "the same, and that's open" 2 "$not $withdrew is still open" 'asks other person:owner "$C"; withdrawn "for $O"; edit "$history" ".open = true"'
+    mode_case "$m" "somebody else's withdrawal that doesn't name it" 0 "finished:" 'asks other person:owner "$C"; withdrawn'
+
+    # A run of its, named without a word before it.
+    mine='in_unit mine; log_of mine; noted other ".subject = {} | .kind ='
+    mode_case "$m" "another's record of the kind new, which names a run of its" 2 "$person" "$mine \\\"new\\\" | .holder = \\\"mine\\\"\""
+    mode_case "$m" "the same, with the number of a decision" 2 "$person" "$mine \\\"new\\\" | .about = [\\\"mine:000000000002\\\"]\""
+    for held in event:mine:12 mine:12 a:b:mine:c:12 a:mine; do
+      mode_case "$m" "the same, as $held" 2 "$person" "$mine \\\"new\\\" | .holder = \\\"$held\\\"\""
+      mode_case "$m" "the same, as ${held/mine/mine2}" 0 "finished:" "$mine \\\"new\\\" | .holder = \\\"${held/mine/mine2}\\\"\""
+    done
+    mode_case "$m" "the same, as it was called before it was moved aside" 2 "$person" 'in_unit mine_r1.sub; log_of mine_r1.sub; noted other ".subject = {} | .kind = \"new\" | .holder = \"mine.sub\""'
+    mode_case "$m" "the same, and it only begins like that" 0 "finished:" "$mine \\\"new\\\" | .holder = \\\"miner\\\"\""
+    mode_case "$m" "another's judgment, which names a run of its" 0 "finished:" "$mine \\\"judgment\\\" | .holder = \\\"mine\\\"\""
+
+    # The reason ends with the question's id, also with the longest one that's taken.
+    long=$(printf '%077d' 0)
+    id="id-$long/000000000002"
+    asked_by="asks $long person:owner \"\$C\""
+    for way in own passed waited; do
+      case $way in
+      own) what="a question it asked" q="asks $long" ;;
+      passed) what=$passed q="$asked_by; passes \"\$O\" \"\$W\" $long" ;;
+      waited) what="a question that waited on it" q="$asked_by; carries \"anchor-\$A\" \"session:anchor-\$B\" \"\$A\" $long; edit \"\$aimed\" \".subject.from = \\\"anchor:\$O\\\"\"" ;;
+      esac
+      n="the longest id, $what"
+      mode_case "$m" "$n is open" 2 "$not $what is still open: $id" "$q"
+      mode_case "$m" "$n was dropped" 2 "kept: $what was closed without an answer: $id" "$q; closed moot \"anchor-\$M\"; word_says 000000000009"
+      mode_case "$m" "$n was settled by another decision" 2 "kept: $what was settled by another decision: $id" \
+        "$q; answers 2026-01-02T11:00:00Z session; edit \"\$history\" '.entries[-1].outcome = \"settled\"'; word_says 000000000009"
+      mode_case "$m" "$n was closed, and koto doesn't say how" 2 "$unsure koto can't say how $what was closed: $id" "$q; edit \"\$history\" '.open = false'; word_says"
+      mode_case "$m" "$n can't be read in full" 2 "$unsure koto can't read all that belongs to $what: $id" "$q; edit \"\$history\" '.unread = [{machine: \"m\", part: \"p\", reason: \"r\"}]'"
+      mode_case "$m" "$n isn't what koto was asked for" 2 "$unsure koto can't say what became of $what: $id" "$q; edit \"\$history\" '.identity = \"x\"'"
+      [ "$way" != own ] || continue
+      mode_case "$m" "$n was answered by somebody else" 2 "kept: $what was for the owner, and somebody else answered it: $id" "$q; answers 2026-01-02T11:00:00Z session"
+      mode_case "$m" "$n, and who asked is gone" 2 "kept: the run that asked is gone, and koto shows no answer of the owner's to $what: $id" \
+        "$q; rm -r \"\$home/.koto/sessions/$long\"; echo '{\"code\": \"decision_not_found\"}' >\"\$history\"; echo 2 >\"\$history.rc\""
+    done
+  done
 }
 
 # without TOOL: a PATH that lacks it.
@@ -4745,6 +4956,18 @@ if [ "${2-}" = sweep ]; then
     sweep "a log with a sign of another machine" over.sh late "$asked_two; echo '{\"type\":\"session_imported\"}' >>\"\$home/.koto/sessions/lead/koto-lead.state.jsonl\"" never
     sweep "another machine's id beside a log" over.sh late "$asked_two; echo '{\"machine_id\":\"bb\"}' >\"\$home/.koto/sessions/lead/version.json\"" never
     sweep "nobody's confirmation" over.sh late "$asked_two; edit \"\$fake/word\" 'del(.decisions[0].decision.evidence[-1])'" never
+    passed_on='asks "anchor-$C" person:owner "$C"; passes "$O"'
+    moved='in_unit mine_r1.sub; begun mine_r1.sub 2026-01-02T09:00:00Z; asks "anchor-$C" session:mine.sub "$C"'
+    sweep "a question it passed on" over.sh late "$passed_on" never
+    sweep "the same, and the owner answered" over.sh late "$passed_on; answers 2026-01-02T11:00:00Z"
+    sweep "the same, and who asked is gone" over.sh late "passed_and_gone" never
+    sweep "who asked is gone, and the owner answered" over.sh late "passed_and_gone; shown_answered; word_says 000000000009"
+    sweep "a question waits on a run that was moved aside" over.sh late "$moved" never
+    sweep "the same, and an older run has the name" over.sh late "$moved; begun mine.sub 2026-01-02T10:00:00Z"
+    sweep "a question it carried on" over.sh late 'asks "anchor-$C" "session:$O" "$C"; carries "$O" "session:anchor-$B"' never
+    sweep "a record that only a person can judge" over.sh late 'noted "$O" ".kind = \"new\""' never
+    sweep "a question it asked, dropped" over.sh late 'asks "$O"; closed moot "anchor-$M"; word_says' never
+    sweep "a question it asked, withdrawn" over.sh late 'asks "$O"; withdrawn; word_says' never
     sweep "the last check" over.sh last ""
     sweep "the question before every removal" over.sh store ""
     sweep "the same, and a log ends in half a line" over.sh store "mkdir -p \"\$home/.koto/sessions/somebody\"; printf x >\"\$home/.koto/sessions/somebody/koto-somebody.state.jsonl\"" never
@@ -4819,7 +5042,7 @@ if [ "${2-}" = koto ]; then
   k() {
     local who=$1 at=$2
     shift 2
-    (cd "$at" && env -i PATH="$tools" HOME="$home" KOTO_ANCHOR="anchor-$who" CLAUDE_CODE_SESSION_ID="$who" "$koto" "$@") >"$work/koto.out" 2>"$work/koto.err" || {
+    (cd "$at" && env -i PATH="$tools" HOME="$home" ${who:+"KOTO_ANCHOR=anchor-$who" "CLAUDE_CODE_SESSION_ID=$who"} "$koto" "$@") >"$work/koto.out" 2>"$work/koto.err" || {
       fail "koto $* ended with $?: $(cat "$work/koto.out" "$work/koto.err")"
       return 1
     }
@@ -4905,6 +5128,196 @@ if [ "${2-}" = koto ]; then
   k "$W" "$inst" next moved --with-data '{"go": "end"}' --no-cleanup
   ! grep -q '"session_imported"' "$log" || fail "the log still has the import, so this case shows nothing"
   says 2 "kept: one of its koto runs was brought here from another machine, so it's kept"
+
+  # Questions that it passed on, or that wait on it.
+  side=$work/case/side
+  # called ANCHOR: the finished session, called finished, and beside it the session $C,
+  # which ANCHOR started.
+  called() {
+    fresh
+    backend=local
+    : >"$home/.config/tsukumogami/runs-continued-elsewhere"
+    mkdir "$side"
+    k "$C" "$side" session anchor open --harness-session "$C" --source startup --dispatched-by "$1"
+    # Otherwise koto says beside its answer that it made that index.
+    k "$M" "$work/case/manager" session path-index rebuild
+    k "$M" "$work/case/manager" decisions record "anchor-$M" --kind judgment --outcome settled --subject "what=finished:$W"
+  }
+  # raises ANCHOR FOLDER RUN TO: a question in RUN, $q, whose session has the id $rid.
+  raises() {
+    printf '%s' '{"context":"Made up.","problem":"Made up.","question":"Which?","options":[{"label":"Yes","reason":"made up","recommended":true},{"label":"No","reason":"made up"}],"recommendation":"Yes"}' >"$work/content"
+    k "$1" "$2" decisions record "$3" --kind escalate --outcome escalated --subject "recipient=$4" --subject "question=made-up" \
+      --subject "text=Which?" --subject "packet=sha256:$( (sha256sum "$work/content" || shasum -a 256 "$work/content") 2>/dev/null | cut -d' ' -f1)"
+    q=$(jq -r .id "$work/koto.out")
+    k "$1" "$2" decisions content write "$3" "$q" --file "$work/content"
+    rid=$(head -n 1 "$home/.koto/sessions/$3/koto-$3.state.jsonl" | jq -r .session_id)
+  }
+  # hands_on RUN ASKER: the worker passes the question on to the owner, in RUN.
+  hands_on() {
+    k "$W" "$inst" decisions record "$1" --kind judgment --outcome settled --subject "what=made-up" --subject "result=undecided" --basis "$2:$q"
+    k "$W" "$inst" decisions readdress "$2" "$q" --in "$1" --to person:owner --basis "$1:$(jq -r .id "$work/koto.out")"
+  }
+  # typed ASKER: the owner's own answer, given in the manager's session. koto looks for
+  # that session's transcript under the account's own home, whatever HOME says. So this
+  # is only for an account that has never had Claude Code, as in a container.
+  account=
+  [ -e "$HOME/.claude" ] || account=$HOME
+  typed() {
+    local turn=99999999-9999-4999-8999-999999999999 at
+    at=$(date -u +%Y-%m-%dT%H:%M:%S.999Z)
+    mkdir -p "$account/.claude/projects/p"
+    jq -nc --arg s "$M" --arg at "$at" --arg t "$turn" --arg q "$rid/$q" '{isSidechain: false, sessionId: $s, timestamp: $at} as $b
+      | {type: "assistant", message: {role: "assistant", content: [{type: "text", text: "One question waits on you, \($q): Yes or No?"}]}} + $b,
+        {type: "user", promptId: $t, turnPromptId: $t, turnPosition: {promptIndex: 2, turnIndex: 2}, turnOrigin: "human", origin: {kind: "human"},
+          promptSource: "typed", message: {role: "user", content: "Yes"}} + $b' >"$account/.claude/projects/p/$M.jsonl"
+    k "$M" "$work/case/manager" decisions answer "$1" "$q" --in "anchor-$M" --by person:owner --typed "$M/$turn" --option Yes \
+      --digest "sha256:$(printf Yes | (sha256sum || shasum -a 256) 2>/dev/null | cut -d' ' -f1)"
+    answer=$(jq -r .id "$work/koto.out")
+    rm -r "$account/.claude"
+  }
+  # withdraws ANCHOR FOLDER RUN [REASON]: the session withdraws the question it asked in RUN.
+  withdraws() { k "$1" "$2" decisions answer "$3" "$q" --in "$3" --outcome withdrawn --reason "${4-made up}"; }
+  # moves RUN ANCHOR FOLDER: RUN and what's below it have ended, and ANCHOR uses their
+  # names again, so koto moves them aside.
+  moves() {
+    k "$2" "$3" init "$1" --replace-terminal --template "$work/case/small.md"
+    [ -e "$home/.koto/sessions/${1}_r1" ] || fail "koto didn't move $1 aside"
+  }
+  ends() { for r; do k "$W" "$inst" next "$r" --with-data '{"go": "end"}' --no-cleanup; done; }
+  # both STATUS REASON: what over and late say.
+  both() {
+    for m in over late; do
+      rm -rf "$home/.local/state"
+      run over.sh "$m"
+      expect "$1" "$2"
+    done
+  }
+  finished="finished: the session that started it says so"
+  passed="a question it passed on"
+  waits="a question that waits on it"
+
+  name="real koto: it passed a question on, and that's open"
+  called "anchor-$M"
+  raises "$C" "$side" "anchor-$C" "session:anchor-$W"
+  both 2 "$not one of its koto runs hasn't ended"
+  hands_on "$O" "anchor-$C"
+  both 2 "$not one of its koto runs hasn't ended"
+  name="real koto: the same, and the session that asked is gone"
+  mv "$home/.koto/sessions/anchor-$C" "$work/case/gone"
+  both 2 "kept: the run that asked is gone, and koto shows no answer of the owner's to $passed"
+  if [ -n "$account" ]; then
+    name="real koto: the owner answered what it passed on"
+    mv "$work/case/gone" "$home/.koto/sessions/anchor-$C"
+    typed "anchor-$C"
+    both 0 "$finished"
+    name="real koto: the owner answered, and the session that asked is gone"
+    mv "$home/.koto/sessions/anchor-$C" "$work/case/gone"
+    both 2 "$not nobody confirmed that"
+    # What finished.sh records for the manager who has read that answer. Its time is in
+    # whole seconds and has to be later than the answer.
+    sleep 1
+    k "$M" "$work/case/manager" decisions record "anchor-$M" --kind judgment --outcome settled --subject "what=finished:$W" \
+      --evidence "read:$(head -n 1 "$home/.koto/sessions/anchor-$M/koto-anchor-$M.state.jsonl" | jq -r .session_id)/$answer" \
+      --evidence "as-of:$(date -u +%Y-%m-%dT%H:%M:%SZ)" --evidence no-unread-answers-outside --evidence stayed-on-this-machine
+    both 0 "$finished"
+  else
+    echo "not run, because this account has a .claude folder: the owner's own answer"
+  fi
+
+  name="real koto: it carried a question on"
+  called "anchor-$M"
+  k "$A" "$side" session anchor open --harness-session "$A" --source startup --dispatched-by "anchor-$W" --observed-key k
+  raises "$A" "$side" "anchor-$A" "session:anchor-$W"
+  k "$W" "$inst" decisions carry "anchor-$A" "$q" --in "$O" --to "session:anchor-$M" --reason "made up" --by session
+  both 2 "$not one of its koto runs hasn't ended"
+  k "$A" "$side" session anchor close --harness-session "$A" --key k
+  both 2 "$not one of its koto runs hasn't ended"
+  # koto also says that for the copy it keeps of a question from below. Without the copy
+  # it's for the record alone to say.
+  rm -r "$home/.koto/sessions/anchor-$W/ctx/koto/children"
+  name="real koto: the same, and the session that asked is gone"
+  mv "$home/.koto/sessions/anchor-$A" "$work/case/gone"
+  both 2 "kept: the run that asked is gone, and koto shows no answer of the owner's to $passed"
+  mv "$work/case/gone" "$home/.koto/sessions/anchor-$A"
+  name="real koto: the same, answered"
+  k "$M" "$work/case/manager" decisions answer "anchor-$A" "$q" --in "anchor-$M" --outcome answered --text "made up" --by session
+  both 0 "$finished"
+
+  # Closed without an answer.
+  asked="a question it asked"
+  below() {
+    called "anchor-$M"
+    k "$W" "$inst" init w --dispatched-by "anchor-$M" --template "$work/case/small.md"
+    raises "$W" "$inst" w "session:anchor-$M"
+  }
+  name="real koto: a question of its was dropped"
+  below
+  k "$M" "$work/case/manager" decisions moot w "$q" --in "anchor-$M" --reason "made up" --by session
+  ends w
+  both 2 "kept: $asked was closed without an answer: $rid/$q"
+  name="real koto: a question of its was settled from earlier words"
+  below
+  k "$M" "$work/case/manager" decisions settle-on-intent w "$q" --in "anchor-$M" --words yes --source-link x --by session
+  ends w
+  both 2 "$not the owner answered a question it asked, and nobody has read that"
+  name="real koto: a question of its was taken back as a decision"
+  below
+  k "$W" "$inst" decisions reverse w "$q" --in w --reason "made up" --by session
+  ends w
+  both 2 ""
+  name="real koto: it withdrew a question"
+  below
+  withdraws "$W" "$inst" w
+  ends w
+  both 2 "kept: $asked was closed without an answer"
+  name="real koto: the asker withdrew what it passed on"
+  called "anchor-$M"
+  raises "$C" "$side" "anchor-$C" "session:anchor-$W"
+  hands_on "$O" "anchor-$C"
+  withdraws "$C" "$side" "anchor-$C"
+  both 2 "kept: $passed was closed without an answer"
+
+  # A question that waits on a run of its, which koto then moves aside.
+  waiting() {
+    called "anchor-$M"
+    k "$W" "$inst" init mine --template "$work/case/small.md"
+    k "$W" "$inst" init mine.sub --parent mine --template "$work/case/small.md"
+    [ "${1-}" != early ] || return 0
+    raises "$C" "$side" "anchor-$C" session:mine.sub
+    ends mine.sub mine
+    sleep 1.1
+  }
+  name="real koto: a question waits on a run that was moved aside"
+  waiting
+  moves mine "$W" "$inst"
+  ends mine
+  both 2 "$not $waits is still open"
+  name="real koto: the same, and somebody else has the name now"
+  waiting
+  moves mine "$M" "$work/case/manager"
+  k "$M" "$work/case/manager" init mine.sub --parent mine --template "$work/case/small.md"
+  both 2 "$not $waits is still open"
+  name="real koto: the same, answered"
+  k "$M" "$work/case/manager" decisions answer "anchor-$C" "$q" --in mine.sub --outcome answered --text "made up" --by session
+  both 0 "$finished"
+  name="real koto: a question for the run that took the name, and not for its own"
+  waiting early
+  ends mine.sub mine
+  moves mine "$M" "$work/case/manager"
+  k "$M" "$work/case/manager" init mine.sub --parent mine --template "$work/case/small.md"
+  sleep 1.1
+  raises "$C" "$side" "anchor-$C" session:mine.sub
+  both 0 "$finished"
+  name="real koto: passed on from a run that was moved aside"
+  waiting
+  hands_on mine.sub "anchor-$C"
+  moves mine "$W" "$inst"
+  ends mine
+  both 2 "$not $passed is still open"
+  if [ -n "$account" ]; then
+    typed "anchor-$C"
+    both 0 "$finished"
+  fi
   all_set
   if [ "$fails" -gt 0 ]; then
     echo "$fails failed of $cases"
@@ -4928,6 +5341,12 @@ fi
   exit 1
 }
 : >"$work/list"
+# A second helper by the same name would take the place of the first without a word.
+name="no case has a helper that's called like one of all cases"
+counted
+twice=$(awk '{ n = $1; sub(/\(\).*/, "", n) } /^if / { inside = 0 } /^[a-z_]+\(\)/ { if (n in all) print n; all[n] = 1; inside = n == "suite" }
+  inside && /^ +[a-z_]+\(\)/ { of_one[n] = 1 } END { for (n in of_one) if (n in all) print n }' "$0")
+[ -z "$twice" ] || fail "$twice"
 [ "$part" = 2 ] || suite
 if [ "$part" != 1 ] && [ -x "$other" ]; then
   shell=$other
