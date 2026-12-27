@@ -394,10 +394,18 @@ expect() {
   # path. There, all that stands before the path has to fit.
   fits=$last
   [ -z "${ends_in_path-}" ] || fits=${last%%/*}
+  # What a run waited for is only in the listing, which cuts nothing, so that may be longer.
+  case $1:$fits in "0:finished: "*"; waited for a person to merge "*) fits= ;; esac
   [ -n "${whole_path-}" ] || [ "${#fits}" -le 200 ] || fail "the reason is longer than the 200 characters niwa keeps"
+  # A session that stays has no word about the looks on questions in its reason.
+  case $1:$last in 0:*) ;; *"${none_open#; }"*) fail "names a look, but the session stays: $last" ;; esac
   [ ! -s "$work/err" ] || fail "wrote to standard error: $(head -n 2 "$work/err")"
   [ -z "$(find "$work/case" -maxdepth 1 \( -name 'niwa-over.*' -o -name 'finished.*' \))" ] || fail "left its temporary folder behind"
 }
+# What a yes says at its end about the looks on questions: over asks koto
+# about each question, and the other modes ask for its own list as well.
+none_open="; no open question found that it asked, passed on or was asked"
+none_waits=", and koto lists none"
 # over NAME STATUS REASON [CHANGE]: over.sh's answer after CHANGE.
 over() { mode_case over "$@"; }
 # late: the same for the check right before a removal.
@@ -408,6 +416,11 @@ mode_case() {
   prepare "${5-}"
   run over.sh "$1"
   expect "$3" "$4"
+  case $1:$last in
+  over:"finished: "*"$none_open" | late:"finished: "*"$none_open$none_waits" | last:"finished: "*"$none_open$none_waits") ;;
+  full:"finished: "*"$none_open$none_waits" | automatic:"finished: "*"$none_open$none_waits") ;;
+  *:"finished: "*) fail "doesn't say which looks on questions were made: $last" ;;
+  esac
 }
 now_ok="not switched on here"
 # A name that a terminal would act on, and one that git takes for a branch.
@@ -679,6 +692,39 @@ suite() {
   late "the manager says so" 0 "finished: the session that started it says so"
   late "a closed request and a merged pull request" 0 "finished: its koto request is closed" 'request closed'
   over "niwa names it with a trailing slash" 0 "finished:" 'inst=$inst/'
+
+  # --- What a yes says, in full and at its longest, and which looks it names ---
+  # exactly MODE REASON CHANGE: the whole reason, which niwa keeps uncut.
+  exactly() {
+    mode_case "$1" "the whole reason: $2" 0 "$2" "$3"
+    counted
+    [ "$last" = "$2" ] && [ "${#last}" -le 200 ] || fail "said \"$last\", with ${#last} characters"
+  }
+  so="finished: the session that started it says so"
+  merged="finished: its koto runs ended, and its pull request was merged"
+  for m in over late last full automatic; do
+    looks=$none_open
+    [ "$m" = over ] || looks=$looks$none_waits
+    exactly "$m" "$so$looks" :
+    exactly "$m" "finished: its koto request is closed$looks" 'request closed'
+    [ "$m" = automatic ] || exactly "$m" "$merged$looks" auto
+  done
+  exactly automatic "$merged$none_open$none_waits" auto
+  exactly over "$merged; its koto request was never closed$none_open" 'request open; auto'
+  # skipped MODE LOOK REASON: over.sh without LOOK doesn't name it.
+  skipped() {
+    name="$1: without $2, the reason doesn't name that look"
+    start
+    grep -vxF "  $2 \"\$id\"" "$scripts/over.sh" >"$root/.niwa/answers/over.sh"
+    ! cmp -s "$scripts/over.sh" "$root/.niwa/answers/over.sh" || fail "over.sh doesn't have that look"
+    run over.sh "$1"
+    expect 0 "$3"
+    [ "$last" = "$3" ] || fail "said \"$last\""
+  }
+  for m in over late last full; do
+    skipped "$m" passed_on "$so"
+    [ "$m" = over ] || skipped "$m" no_questions "$so$none_open"
+  done
 
   # --- The last check, which reads this machine's copy ---
   mode_case last "the manager says so" 0 "finished: the session that started it says so"
@@ -3091,6 +3137,7 @@ b/.git"'
   start
   run before-remove.sh
   expect 0 "finished: checked again, and 1 of its notes copied"
+  [ "$last" = "finished: checked again, and 1 of its notes copied$none_open$none_waits" ] || fail "said \"$last\""
   [ "$(cat "$copy/tmp/note.md" 2>/dev/null)" = "a note" ] || fail "the note wasn't copied"
   [ -f "$copy/LEFT-OUT.txt" ] || fail "there's no list of what was left out"
   [ -z "$(find "$store" -name '.part-*' -o -name .queue)" ] || fail "left a half-made copy"
@@ -3167,7 +3214,7 @@ b/.git"'
   s=$(date +%s)
   pass unit a b
   t=$(($(date +%s) - s))
-  for u in unit a b; do answered "$u" 0 "finished: checked again, and 1 of its notes copied"; done
+  for u in unit a b; do answered "$u" 0 "finished: checked again, and 1 of its notes copied$none_open$none_waits"; done
   [ "$t" -le 16 ] || fail "took $t seconds: not side by side"
   [ "$(grep -c '^shared questions' "$fake/calls")" = 3 ] || fail "asked the shared store: $(grep -c '^shared questions' "$fake/calls") times"
   [ -e "$store/worker_a/tmp/note.md" ] && [ -e "$store/worker_b/tmp/note.md" ] || fail "didn't copy the others' notes"
@@ -4204,7 +4251,7 @@ niwa makes its own checks afterwards, for unsaved work and running programs amon
 and may keep some of the sessions under "Would go".
 
 Would go (1)
-  remove worker_one: finished: the session that started it says so (niwa asked N minutes ago)
+  remove worker_one: finished: the session that started it says so; no open question found that it asked, passed on or was asked, and koto lists none (niwa asked N minutes ago)
     its last koto run says: All checks passed. One clause is still owed.
 
 Would go with the line automatic too (0)

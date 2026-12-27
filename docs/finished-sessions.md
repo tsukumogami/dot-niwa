@@ -582,7 +582,8 @@ These are the conditions on which the clean-up lets a session go:
    it, was continued on another machine; and the manager has confirmed that the
    session's own run stayed on this one, and that no run it made outside its own
    folders has an open question to the owner or an unread answer. For a session
-   that asked nothing, give only what `finished.sh` asks for.
+   that asked nothing, give only what `finished.sh` asks for. A reason that lets a
+   session go names these looks at its end, and only those that were made.
    See [when the session asked the owner](#when-the-session-asked-the-owner).
 7. No branch in its clones has an open pull request. Each clone's default branch
    is left out; [the limits](#limits) say what to look at yourself. If git

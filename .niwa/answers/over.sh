@@ -1596,6 +1596,12 @@ answers_to() {
 
 # --- Questions that it passed on, or that wait on it ---
 
+# What the reason says about the looks on questions, once each was made: this after
+# the last of them, and what no_questions adds. It stands last, because niwa cuts a
+# long reason there.
+found_none="; no open question found that it asked, passed on or was asked"
+looked=
+
 # passed_on ID: no question that the session passed on is open, and none that waits on
 # it or on a run of its. koto is asked about each of them, and only about those. Comes
 # after owner_answers, which looks at the questions it asked itself.
@@ -1633,6 +1639,7 @@ passed_on() {
   done <"$tmp/sent"
   [ "$q" = . ] || unsure "$what"
   slow=
+  looked=$found_none
 }
 
 # born RUN: when it began, in $out. Fails if there's no such run.
@@ -1896,6 +1903,7 @@ no_questions() {
     unread '.[0] | objects | .unread | if type == "array" then .[] else values end' "koto can't list the open questions"
   }
   [ "$out" = 0 ] || unfinished "a question it raised, or one waiting on it, is still open"
+  [ -z "$looked" ] || looked="$looked, and koto lists none"
 }
 
 # read_git GITDIR ARGS...: reads a clone's own files. No hook, no monitor, no
@@ -2262,6 +2270,7 @@ check() {
   [ "$waiting" = 0 ] || unfinished "a message to it was still waiting when it stopped"
   nothing_open "$id"
 
+  looked=
   ended_runs=
   undecided=
   answered=
@@ -2381,5 +2390,5 @@ for id in $ids; do check "$id"; done
 [ -n "$how" ] || unsure "niwa named no session"
 koto_is_new
 [ -z "$seen" ] || named
-finish 0 "finished: $how"
+finish 0 "finished: $how$looked"
 }

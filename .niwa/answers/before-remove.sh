@@ -210,6 +210,9 @@ judge "$rc" "$(printf '%s\n' "$answer" | sed '$d')" "the late check"
 # Something may have been asked or written since.
 answer=$(sh "${0%/*}/over.sh" last </dev/null 2>/dev/null)
 judge "$?" "$answer" "the last check"
+# What it said about its looks on questions, which the last line here repeats.
+looked=
+case $why in *"; no open question "*) looked="; no open question ${why##*"; no open question "}" ;; esac
 
 # --- The notes ---
 
@@ -509,5 +512,5 @@ for id in ${NIWA_SESSION_IDS-}; do
 done
 
 rm -f "$memory/$unit"
-echo "finished: checked again, and $files of its notes copied"
+echo "finished: checked again, and $files of its notes copied$looked"
 }
