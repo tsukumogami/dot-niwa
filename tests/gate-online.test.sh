@@ -58,8 +58,9 @@ bad() {
     return 0
 }
 
-work=$(mktemp -d)
-work=$(cd "$work" && pwd -P)
+# Without it, cd would stay here, and the trap would delete this folder.
+work=$(mktemp -d) || { echo "no temporary folder could be made" >&2; exit 1; }
+work=$(cd "$work" && pwd -P) || { echo "no temporary folder could be made" >&2; exit 1; }
 trap 'rm -rf "$work"' EXIT
 
 # The PATH every row runs with: jq and awk from this host, the base system

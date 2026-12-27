@@ -31,8 +31,9 @@ for f in over.sh automatic.sh before-remove.sh finished.sh finished-list.sh; do
     exit 1
   }
 done
-work=$(mktemp -d)
-work=$(cd "$work" && pwd -P)
+# Without it, cd would stay here, and the trap would delete this folder.
+work=$(mktemp -d) || { echo "no temporary folder could be made" >&2; exit 1; }
+work=$(cd "$work" && pwd -P) || { echo "no temporary folder could be made" >&2; exit 1; }
 trap 'chmod -R u+rwx "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
 fails=0
