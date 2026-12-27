@@ -337,6 +337,12 @@ env = ["KOTO_HOME",
        "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"]
 optional_secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY", "GH_TOKEN"]
 
+# `niwa cleanup` asks koto about each session it would remove, and stops when
+# koto has no record of that session or when the session has two ids. A niwa
+# that doesn't know this key warns about an unknown config field and goes on.
+[session.removal]
+confirm_session = "koto"
+
 # Asked about each stopped session in every removal pass, so before every
 # `niwa dispatch`: is its work over? A yes marks the session for removal, and
 # niwa's own checks and [session.before_remove] above still decide.

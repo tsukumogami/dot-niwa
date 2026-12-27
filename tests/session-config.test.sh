@@ -113,7 +113,8 @@ for name, table, key in (("env", on_reap, "env"), ("env-before", before_remove, 
         f.write("".join(n + "\n" for n in table.get(key) or []))
 with open(out + "/shape.json", "w", encoding="utf-8") as f:
     json.dump({
-        "session_keys": sorted(session),
+        # [session.removal] has a check of its own below.
+        "session_keys": sorted(k for k in session if k != "removal"),
         "on_reap_keys": sorted(on_reap),
         "on_reap_env": on_reap.get("env"),
         "on_reap_secrets": on_reap.get("secrets"),
@@ -127,6 +128,8 @@ with open(out + "/shape.json", "w", encoding="utf-8") as f:
         "dispatch_env": session.get("dispatch_env"),
         "dispatch_profiles": session.get("dispatch_profiles"),
     }, f, sort_keys=True)
+with open(out + "/removal.json", "w", encoding="utf-8") as f:
+    json.dump(session.get("removal"), f, sort_keys=True)
 EOF
 then
     echo "could not parse $toml" >&2
@@ -154,6 +157,13 @@ if [ "$shape" = "$want" ]; then
 else
     bad "[session] shape: got $shape"
 fi
+
+# A niwa that doesn't know a key only warns about it, so a misspelt one would pass
+# for the real one without a word.
+case $(cat "$work/removal.json") in
+null | '{"confirm_session": "koto"}') ok "[session.removal] is left out, or holds confirm_session = \"koto\" and nothing else" ;;
+*) bad "[session.removal]: got $(cat "$work/removal.json")" ;;
+esac
 
 # over.sh goes by NIWA_VERSION, which niwa itself sets. Listed for a command, an
 # older niwa could hand on a value from its own surroundings, and the script would
