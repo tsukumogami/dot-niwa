@@ -815,8 +815,20 @@ if [ -f "$real" ]; then
     mkdir -p "$home/.config/tsukumogami"
     hand "no switch file" 0 "not needed"
     KOTO_SESSION_BACKEND=local hand "no switch file, the local store, and no key or token" 0 "not needed"
+    log=$home/.koto/sessions/r1/koto-r1.state.jsonl
+    mkdir -p "${log%/*}"
+    printf '{"seq":1}\n{"seq":2' >"$log"
+    hand "no switch file, and a koto log that ends in half a line" 0 "not needed"
     for first in on off; do
         printf '%s\nkoto 900.62.0\nkeep worker_gone\nkeep inst-1\n' "$first" >"$switch"
+        printf '{"seq":1}\n{"seq":2' >"$log"
+        hand "$first, and a koto log that ends in half a line" 2 "couldn't check: one of koto's logs on this machine ends in half a line"
+        if [ "$(id -u)" != 0 ]; then
+            chmod 000 "$log"
+            hand "$first, and a koto log that can't be read" 2 "couldn't check: can't read all folders of koto's runs"
+            chmod 600 "$log"
+        fi
+        printf '{"seq":1}\n' >"$log"
         hand "$first, and the keep list names it and one that's gone" 0 "not needed"
         KOTO_SESSION_BACKEND=local hand "$first, the same, the local store, and no key or token" 0 "not needed"
         printf 'store shared\n' >>"$switch"
@@ -825,7 +837,7 @@ if [ -f "$real" ]; then
         printf '%s\nkep worker_gone\n' "$first" >"$switch"
         hand "$first, and a line that doesn't belong there" 2 "couldn't check: $named line 2"
     done
-    rm -rf "$home/.config/tsukumogami"
+    rm -rf "$home/.config/tsukumogami" "$home/.koto"
 else
     bad "there's no over.sh beside $toml"
 fi
