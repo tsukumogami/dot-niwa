@@ -53,6 +53,10 @@ macOS.
 `bash tests/session-config.test.sh` checks the `[session]` tables: it compares
 the on-reap and before-remove commands, shell text inside TOML, with the
 expected text byte for byte, then runs them against stubs.
+`bash tests/over.test.sh` runs the scripts in `.niwa/answers/` that decide
+whether a finished session may be removed, against stubs in a scratch home.
+[docs/finished-sessions.md](docs/finished-sessions.md) describes what they do
+and how to switch them on.
 `bash tests/config-load.test.sh [path-to-niwa]` asks niwa itself to load
 `.niwa/workspace.toml`, since `niwa dispatch` reads the file from main at every
 launch and a file niwa refuses stops every dispatch even when it is valid TOML.

@@ -114,3 +114,24 @@ jobs:
           ls -lL /bin/sh
       - name: Run session config checks
         run: bash tests/session-config.test.sh
+
+  # The scripts that decide whether a finished session may be removed. The test
+  # runs them under this OS's sh and bash, on macOS bash 3.2 and the BSD tools.
+  # Unlike the other jobs it runs on macOS for a draft too: the scripts decide
+  # what gets deleted, and the two systems' tools differ.
+  over:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90 # macOS takes about 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show tool versions
+        run: |
+          /bin/bash --version | head -1
+          jq --version
+          ls -lL /bin/sh
+      - name: Run the removal scripts' cases
+        run: /bin/bash tests/over.test.sh

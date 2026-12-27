@@ -251,7 +251,7 @@ drop_account_connectors = true
 # in secrets instead: niwa resolves those two declared secrets the way it does
 # for an instance and passes them in the command's environment only. A host
 # that doesn't supply them gets a warning naming the key and the command runs
-# without it. Both lists match before_remove's below. The command never
+# without it. env matches before_remove's below. The command never
 # prints a variable's value. The secrets list needs a niwa that supports it.
 [session.on_reap]
 command = '''r=0; if [ -n "$NIWA_REAP_KEY" ] && command -v koto >/dev/null 2>&1 && koto session anchor close --help >/dev/null 2>&1; then koto session anchor close --key="$NIWA_REAP_KEY" --harness-session="$NIWA_SESSION_ID" || r=$?; fi; [ "$r" -eq 0 ] || echo "on_reap: koto session anchor close exited $r" >&2; v=$(ls "$HOME/.claude/plugins/cache/shirabe/shirabe" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1); s="$HOME/.claude/plugins/cache/shirabe/shirabe/$v/skills/coordinate/scripts/unit-removed.sh"; [ -n "$v" ] && [ -O "$s" ] && [ -x "$s" ] && "$s" record >/dev/null 2>&1 || true; exit "$r"'''
@@ -272,7 +272,7 @@ secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
 # decide) or a run past the timeout also keeps it. `niwa destroy --force`
 # overrides a keep.
 #
-# Three guards come first. A path that no longer exists holds nothing to keep,
+# Four guards come first. A path that no longer exists holds nothing to keep,
 # so the first exits 0 and niwa removes it; koto would answer 2 for it, so a
 # staged review whose instance is already gone would be kept on every pass.
 # It walks up from the path to the nearest ancestor that exists, and counts
@@ -280,12 +280,12 @@ secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
 # search. A path under a parent it can't search fails -e and -L just as a gone
 # one does, so the guard doesn't exit for it: koto is asked, and the host sees
 # koto's answer, or the 2 below when there's no working koto, never a removal
-# decided by the guard. The other two exit 2, so niwa keeps the path, when koto isn't on PATH or
+# decided by the guard. The second is the look at the store's settings, described
+# below. The other two exit 2, so niwa keeps the path, when koto isn't on PATH or
 # `koto session needed --help` fails (a koto without the verb, or one broken
 # for any other reason). A host without a working koto removes nothing until
-# koto is installed or fixed. `exec` makes koto's exit status the command's,
-# and puts koto in the process niwa kills on a timeout. koto answers from local
-# files well inside the 10s, which is also niwa's default.
+# koto is installed or fixed. Any answer of koto's but "not needed" is the
+# command's exit status.
 #
 # niwa sets NIWA_REMOVE_SESSIONS_ENDED to 1 when it found that every session
 # the unit held has ended and no process is left in it. Only then does the
@@ -299,20 +299,59 @@ secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
 # backend, unless KOTO_HOME moves that root, and on a cloud workspace the
 # KOTO_SESSION_* settings say which store the session lives in. Without them
 # koto would answer from the wrong store, and niwa removes the path on that
-# answer. The store's access key pair comes through secrets, as for on_reap.
-# Both lists match on_reap's above. The value is a TOML literal string
+# answer. env matches on_reap's above. The value is a TOML literal string
 # checked byte for byte by tests/session-config.test.sh.
 # Needs niwa 0.40.0 and koto 0.27.0; the owner-ended answer needs koto 0.52.0
 # and a niwa that sets NIWA_REMOVE_SESSIONS_ENDED.
+#
+# The store's access key pair and GH_TOKEN come through optional_secrets: niwa
+# passes each one that has a value and runs the command without the others. From
+# niwa 0.71.0 on, a name in secrets would keep the command from starting on a
+# machine that has no value for it, and so keep every instance there. The command
+# is safe without them: koto can't decide without the keys of a shared store, and
+# the lookup of pull requests keeps the session without the token. A niwa that
+# doesn't know optional_secrets says so and passes none of them.
+#
+# Before koto is asked, .niwa/answers/over.sh looks at the file that switches the
+# removal of finished sessions on (see [session.over] below). When that file
+# says this machine's sessions are in a shared store and KOTO_SESSION_BACKEND
+# doesn't name it, or when the file can't be used, the command exits 2 for every
+# step, removals by hand included, and prints why. A missing over.sh, or one
+# that says nothing, does the same. Without the switch file nothing else changes,
+# and the names on its keep list don't matter here.
+#
+# When koto doesn't need the path and the step is reap, .niwa/answers/before-remove.sh
+# decides last. It acts only on a session [session.over] below marked: it asks the
+# over question again with credentials, open questions and pull requests included,
+# and copies the session's notes. Every other step and every other session gets
+# koto's answer as before. GH_TOKEN is for its pull request lookup, which uses no
+# other sign-in: without a value it keeps the session.
+# The timeout covers the lookups and the copy.
 [session.before_remove]
-command = '''p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; if [ "${NIWA_REMOVE_SESSIONS_ENDED-}" = 1 ]; then set -- --owner-ended; else set --; fi; exec koto session needed "$@" "$NIWA_REMOVE_PATH"'''
-timeout = "10s"
+command = '''p=$NIWA_REMOVE_PATH; while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do q=${p%/*}; q=${q:-/}; [ "$q" = "$p" ] && break; p=$q; done; [ "$p" != "$NIWA_REMOVE_PATH" ] && [ -d "$p" ] && [ -x "$p" ] && exit 0; s=$(sh .niwa/answers/over.sh store 2>/dev/null); [ "$s" = "the store is fine" ] || { echo "${s:-cannot check: $PWD/.niwa/answers/over.sh is missing or gave no answer}"; exit 2; }; command -v koto >/dev/null 2>&1 || exit 2; koto session needed --help >/dev/null 2>&1 || exit 2; if [ "${NIWA_REMOVE_SESSIONS_ENDED-}" = 1 ]; then set -- --owner-ended; else set --; fi; koto session needed "$@" "$NIWA_REMOVE_PATH" || exit; [ "${NIWA_REMOVE_STEP-}" = reap ] || exit 0; [ -s .niwa/answers/before-remove.sh ] || exit 2; exec sh .niwa/answers/before-remove.sh'''
+timeout = "20s"
 env = ["KOTO_HOME",
        "KOTO_SESSION_BACKEND", "KOTO_SESSION_CLOUD_BUCKET",
        "KOTO_SESSION_CLOUD_ENDPOINT", "KOTO_SESSION_CLOUD_REGION",
        "KOTO_SESSION_CLOUD_PATH_STYLE", "KOTO_SESSION_CLOUD_CHECK_WINDOW_SECS",
        "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"]
-secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
+optional_secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY", "GH_TOKEN"]
+
+# Asked about each stopped session in every removal pass, so before every
+# `niwa dispatch`: is its work over? A yes marks the session for removal, and
+# niwa's own checks and [session.before_remove] above still decide.
+#
+# It says yes only on a machine where somebody switched it on, by writing `on`
+# to ~/.config/tsukumogami/remove-finished-sessions. Everywhere else it answers
+# "can't tell" for every session, so nothing changes. What counts as finished,
+# and what's never removed, is in docs/finished-sessions.md.
+#
+# niwa gives this command no secrets, so it reads only what the machine holds.
+# All its answers in one pass share 3 seconds, and the timeout is the backstop.
+[session.over]
+command = "sh .niwa/answers/over.sh"
+timeout = "5s"
+env = ["KOTO_HOME"]
 
 # --- Environment ---
 
@@ -332,7 +371,7 @@ ANTHROPIC_API_KEY  = "Anthropic API key. Only needed to run Claude Code against 
 TAVILY_API_KEY     = "Tavily search API key. Enables the Tavily provider for web search in research workflows; without it search falls back to DuckDuckGo."
 BRAVE_API_KEY      = "Brave search API key. Alternative web-search provider; same fallback applies when unset."
 TELEGRAM_BOT_TOKEN = "Telegram bot token. Enables workflow notifications to a Telegram channel; without it notifications are skipped."
-KOTO_SESSION_CLOUD_ACCESS_KEY = "Access key id for koto's cloud session store. The on_reap and before_remove commands below get it through their secrets list so they reach the store a session lives in. Supply it from an overlay or your personal niwa config. Without it a cloud-backed host's removal commands can't reach the store; a local-store host needs neither key."
+KOTO_SESSION_CLOUD_ACCESS_KEY = "Access key id for koto's cloud session store. The on_reap command below gets it through its secrets list and the before_remove command through optional_secrets, so they reach the store a session lives in. Supply it from an overlay or your personal niwa config. Without it a cloud-backed host's removal commands can't reach the store; a local-store host needs neither key."
 KOTO_SESSION_CLOUD_SECRET_KEY = "Secret key paired with KOTO_SESSION_CLOUD_ACCESS_KEY, used the same way. Supply it from an overlay or your personal niwa config, never from this file."
 JEV_API_KEY        = "API key for the Jev decider that shirabe's review-shadow sites ask for shadow verdicts (REVIEW_SHADOW_SITES in [env.vars] below). Supply it from an overlay or your personal niwa config. Without it the sites record no-key and send nothing; everything else is unaffected."
 
@@ -398,4 +437,4 @@ secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
 
 [authority.roles.config-edit]
 authorities = []
-writes      = ["public/dot-niwa/.niwa/hooks/**"]
+writes      = ["public/dot-niwa/.niwa/hooks/**", "public/dot-niwa/.niwa/claude/**"]
