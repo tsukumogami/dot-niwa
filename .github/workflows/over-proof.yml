@@ -11,9 +11,18 @@ permissions:
   contents: read
 
 jobs:
-  over:
-    runs-on: macos-latest
+  # One part for each shell. The job over compares them.
+  over-part:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        part: [1, 2]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    outputs:
+      macos-latest-1: ${{ steps.cases.outputs.macos-latest-1 }}
+      macos-latest-2: ${{ steps.cases.outputs.macos-latest-2 }}
     steps:
       - uses: actions/checkout@v4
       - name: Show tool versions
@@ -21,7 +30,31 @@ jobs:
           sw_vers
           /bin/bash --version | head -1
           jq --version
-          ls -lL /bin/sh "$(command -v stat)" "$(command -v date)" "$(command -v awk)"
-          shasum -a 256 tests/over-proof/*.sh tests/over.test.sh
+          ls -lL /bin/sh /bin/dash "$(command -v stat)" "$(command -v date)" "$(command -v awk)"
+          shasum -a 256 tests/over-proof/*.sh tests/over.test.sh tests/over-parts.sh
       - name: Run the removal scripts' cases
-        run: /bin/bash tests/over.test.sh tests/over-proof
+        id: cases
+        run: |
+          set -o pipefail
+          /bin/bash tests/over.test.sh tests/over-proof part ${{ matrix.part }} | tee "$RUNNER_TEMP/said"
+          echo "${{ matrix.os }}-${{ matrix.part }}=$(tail -n 1 "$RUNNER_TEMP/said")" >>"$GITHUB_OUTPUT"
+
+  # Passes only if every part of over-part passed and both ran the same cases. A part
+  # that was cancelled or skipped counts as failed.
+  over:
+    needs: over-part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every part passed
+        run: |
+          echo "the parts: $RESULT"
+          [ "$RESULT" = success ]
+        env:
+          RESULT: ${{ needs.over-part.result }}
+      - name: Both parts ran the same cases
+        run: bash tests/over-parts.sh "$MACOS_1" "$MACOS_2"
+        env:
+          MACOS_1: ${{ needs.over-part.outputs.macos-latest-1 }}
+          MACOS_2: ${{ needs.over-part.outputs.macos-latest-2 }}
