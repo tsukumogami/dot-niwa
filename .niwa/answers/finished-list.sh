@@ -9,7 +9,9 @@
 # asks right before a removal, open questions and pull requests included.
 #
 # The switch file has to be there first, with `off` as its first line, because it
-# holds the keep list: a session on that list isn't opened. A name there that no
+# holds the keep list: a session on that list isn't opened. The file
+# sessions-never-searched beside it has to be there too; over.sh says what isn't
+# opened of a session that it names. A name on the keep list that no
 # session on this machine has may be a typing error, so the listing stops before
 # it opens any. For that it looks at the names in niwa's records of every
 # workspace that niwa's own config file lists.
@@ -54,7 +56,8 @@ if [ ! -e "$switch" ] && [ ! -L "$switch" ]; then
   stop 'nothing was looked at, because this machine has no keep list yet; write it with these two commands, with one line "keep <name>" for each session that nobody may open:
   mkdir -p ~/.config/tsukumogami
   printf "off\nkeep <name>\n" >~/.config/tsukumogami/remove-finished-sessions
-It says off, so nothing is removed. Without such a session, leave the keep line out.'
+It says off, so nothing is removed. Without such a session, leave the keep line out.
+The director writes two more lists beside it; docs/finished-sessions.md says how.'
 fi
 
 # One session for each instance: its path, its sessions' ids and the name to
@@ -65,7 +68,8 @@ set -- .niwa/sessions/*.json
 jq -rs --argjson n "$#" '
   if length != $n or any(.[]; type != "object" or (.instance_path | type) != "string" or (.session_id | type) != "string")
     then error("odd") else group_by(.instance_path) end
-  | length, (.[] | (.[0].instance_path | rtrimstr("/")), (map(.session_id) | join(" ")), (.[0] | .session_name // .instance_name // "a session without a name"))
+  | length, (.[] | (.[0].instance_path | rtrimstr("/")), (map(.session_id) | join(" ")), (.[0] | .session_name // .instance_name // "a session without a name"
+      | tostring | gsub("[\\p{Cf}\\p{Co}\\p{Cn}\\p{Zl}\\p{Zp}]"; "?")))
   | if type == "string" and test("[[:cntrl:]]") then error("odd") else . end' "$@" >"$tmp/units" ||
   stop "niwa's session records can't be read"
 units=
@@ -175,9 +179,17 @@ last_words() {
       | select(.kind == null and .parent_workflow == null and .status == "terminal")]
       | max_by(.finished_at) | .id // "none"' "$tmp/runs" 2>/dev/null) && [ -n "$last" ] || return 1
   [ "$last" != none ] || return 0
+  # A run that a session on the list of those never searched holds isn't opened.
+  for f in $(sed -n 's/^\([0-9a-f-]\{36\}\).*$/\1/p' "$HOME/.config/tsukumogami/sessions-never-searched" 2>/dev/null); do
+    f=${KOTO_HOME:-$HOME/.koto}/sessions/$last/ctx/koto/links/held-by/anchor-$f
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      echo "(left out, because a session that's never searched holds that run)"
+      return 0
+    fi
+  done
   grep -E '"type": ?"request_store\.result"' "${KOTO_HOME:-$HOME/.koto}/sessions/$last/koto-$last.state.jsonl" >"$tmp/result" 2>/dev/null &&
     jq -rs 'last | .payload.result.payload.reason // "" | tostring
-      | gsub("[[:cntrl:]]+"; " ") | if length > 200 then "..." + .[-200:] else . end' "$tmp/result" 2>/dev/null
+      | gsub("[\\p{C}\\p{Zl}\\p{Zp}]+"; " ") | if length > 200 then "..." + .[-200:] else . end' "$tmp/result" 2>/dev/null
 }
 
 # asked_when PATH: how long ago niwa itself last asked about it.
@@ -195,7 +207,7 @@ asked_when() {
 
 FINISHED_LIST_UNREAD=$tmp/unread
 export FINISHED_LIST_UNREAD
-for f in unread unread.fields unread.koto go goauto wait waitauto stay unsure working between; do
+for f in unread unread.fields unread.koto reasons go goauto wait waitauto stay unsure working between; do
   true >"$tmp/$f" || stop "the temporary folder can't be written to"
 done
 shown=0
@@ -251,11 +263,22 @@ while IFS= read -r path; do
     [ -z "$says" ] || printf '    its last koto run says: %s\n' "$says"
     [ -z "$koto" ] || printf '    koto says: %s\n' "$koto"
   } >>"$tmp/$group" || stop "the temporary folder can't be written to"
+  # Only what's counted below: not what the line automatic would change.
+  case $group in stay | unsure) printf '%s\n' "$reason" >>"$tmp/reasons" || stop "the temporary folder can't be written to" ;; esac
 done <"$tmp/units"
 [ "$shown" = "$units" ] || stop "niwa has records of $units instances, but only $shown could be looked at"
 
 first=
 { [ ! -f "$switch" ] || read -r first <"$switch"; } 2>/dev/null
+# count TEXT...: how many sessions below stay for one of these reasons.
+count() {
+  printf '%s\n' "$@" >"$tmp/texts"
+  grep -cF -f "$tmp/texts" "$tmp/reasons"
+}
+bad_logs=$(count "one of koto's logs on this machine ends in half a line" "koto's logs on this machine can't all be read" \
+  "couldn't check: koto's runs can't all be searched: " "couldn't check: can't read all folders of koto's runs (")
+[ "$bad_logs" = 0 ] || [ -s "$tmp/go" ] || [ -s "$tmp/goauto" ] ||
+  echo "Nothing can be removed now: one of koto's logs on this machine ends in half a line or can't be read. Tell this machine's director."
 case $first in
 off) echo "Removing finished sessions is switched off on this machine. Nothing below will be removed." ;;
 on) echo "Removing finished sessions is switched on on this machine." ;;
@@ -269,7 +292,14 @@ if [ -s "$tmp/unread.fields" ]; then
   echo "A newer koto probably added it. Somebody has to look at what it means and add it to over.sh."
   echo
 fi
-if [ -s "$tmp/unread" ]; then
+if grep -qx unnamed "$tmp/unread" 2>/dev/null; then
+  echo
+  echo "koto can't read all of its records, so $what. They aren't named here, because some"
+  echo "sessions on this machine are never searched. Run this listing again first, in case the"
+  echo "shared store was out of reach. If it still says this, tell this machine's director. A"
+  echo "session that such a record may concern stays until koto can read it."
+  echo
+elif [ -s "$tmp/unread" ]; then
   sort -u "$tmp/unread" >"$tmp/records"
   echo
   echo "koto can't read $(($(wc -l <"$tmp/records"))) of its records, so $what:"
@@ -281,7 +311,6 @@ if [ -s "$tmp/unread" ]; then
 fi
 echo "niwa makes its own checks afterwards, for unsaved work and running programs among others,"
 echo "and may keep some of the sessions under \"Would go\"."
-echo "Questions raised on another machine, and sessions started there, aren't seen here."
 [ "$in_use" = known ] || echo "Which sessions are in use couldn't be read for all of them, so some below may be in use."
 
 group() {
@@ -289,6 +318,27 @@ group() {
   echo "$1 ($(grep -c '^  [^ ]' "$2"))"
   cat "$2"
 }
+n=$(count "couldn't check: koto's index of answers isn't marked complete")
+[ "$n" = 0 ] || printf '\n%s\n' "Couldn't be checked because koto's index of answers isn't marked complete: $n"
+[ "$bad_logs" = 0 ] || printf '\n%s\n' "Couldn't be checked because one of koto's logs on this machine ends in half a line or can't be read: $bad_logs. Tell this machine's director."
+n=$(count "was continued on another machine" "runs-continued-elsewhere" "koto's logs don't say on which machine" "so it can't be told where it ran" \
+  "koto's logs of its runs, or of the session that started it, can't be read" "koto can't say what this machine is called" "a version.json of koto's, beside the log of a run,")
+[ "$n" = 0 ] || printf '\n%s\n' "Stay because a run was continued on another machine, or because that can't be told: $n"
+n=$(count "kept: ~/.config/tsukumogami/sessions-never-searched names it")
+[ "$n" = 0 ] || printf '\n%s\n' "Stay because the list of sessions that are never searched names them: $n"
+n=$(count "couldn't check: ~/.config/tsukumogami/sessions-never-searched")
+[ "$n" = 0 ] || printf '\n%s\n' "Couldn't be checked because the list of sessions that are never searched can't be used, or names the session that started them: $n"
+n=$(count "nobody confirmed that no koto run it made outside its own folders has an open question to the owner or an unread answer")
+[ "$n" = 0 ] || printf '\n%s\n' "Stay until the manager confirms that no koto run made outside the session's own folders has an open question to the owner or an unread answer: $n"
+n=$(count "nobody confirmed that its koto run stayed on this machine")
+[ "$n" = 0 ] || printf '\n%s\n' "Stay until the manager confirms that the session's run stayed on this machine: $n"
+n=$(count "kept: a koto run that asked the owner something isn't here any more")
+[ "$n" = 0 ] || printf '\n%s\n' "Stay because a koto run that asked the owner something isn't here any more: $n"
+n=$(count "kept: its transcripts name a koto run that isn't here any more and in which the owner was asked something")
+[ "$n" = 0 ] || printf '\n%s\n' "Stay because their transcripts name a koto run that isn't here any more and in which the owner was asked something: $n"
+n=$(count "koto can't say whether a koto run that asked the owner something is gone" \
+  "the session's transcripts can't be searched for a koto run that asked the owner something")
+[ "$n" = 0 ] || printf '\n%s\n' "Couldn't be checked for a koto run that asked the owner something and is gone: $n"
 group "Would go" "$tmp/go"
 group "Would go with the line automatic too" "$tmp/goauto"
 [ ! -s "$tmp/wait" ] || group "Finished, but stays because of koto's version" "$tmp/wait"

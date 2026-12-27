@@ -1,5 +1,5 @@
 #!/bin/sh
-# .niwa/answers/over.sh [over|late|last|full|automatic|store]: is a stopped
+# .niwa/answers/over.sh [over|late|last|full|automatic|unread|store]: is a stopped
 # session's work over, so that niwa may remove it?
 #
 #   over  (the default) niwa's [session.over] question, asked in every removal
@@ -16,9 +16,17 @@
 #         finished-list.sh. niwa never runs it.
 #   automatic
 #         the same as full, as if the switch file had the line `automatic`.
+#   unread
+#         asked by finished.sh before a manager's word is recorded. Looks only at
+#         the questions the session asked, also while removal is switched off or
+#         there's no switch file, and prints each answer of the owner's that counts
+#         as unread, as one line of JSON, before the last line. That one is "it
+#         never asked the owner" or "looked at all its questions" with 0, or a
+#         reason with 2. A session that the keep list names isn't looked at.
 #   store asked by [session.before_remove] before every removal, by hand too, and
 #         before koto is asked anything. Looks at no session: only whether the
-#         switch file asks for koto's shared store and that store isn't set.
+#         switch file asks for koto's shared store and that store isn't set, and,
+#         where there's a switch file, whether every koto log ends in a line end.
 #         It says "the store is fine" and ends with 0, or keeps everything.
 #
 # Input: NIWA_REMOVE_PATH (the instance) and NIWA_SESSION_IDS, from the
@@ -33,8 +41,9 @@
 #      couldn't check: ...  or  not switched on here: ...
 #
 # Never 1, niwa's status for "not over": after a 1 niwa refuses a later
-# `niwa retire`, and a manager may always retire a worker. Every path to 0
-# passes every check, and there is one of them, at the end of this file.
+# `niwa retire`, and a manager may always retire a worker. In the modes that niwa
+# asks about a session, every path to 0 passes every check, and there is one of
+# them, at the end of this file.
 #
 # The switch is the file ~/.config/tsukumogami/remove-finished-sessions. Its
 # first line is `on` or `off`; each further line is `koto <version>`, the oldest
@@ -47,6 +56,15 @@
 # file, full and automatic do so as well, because it holds the keep list: a
 # session on that list isn't opened in any mode, only niwa's own records of it
 # are read.
+#
+# The file ~/.config/tsukumogami/sessions-never-searched beside it has one full
+# session id on each line; # starts a comment. A session named there stays, and so
+# does one that it started. When such a session is looked at, only niwa's records of
+# it are read, and no transcript of it or its helpers is ever opened. When another
+# session is looked at, koto's decision records of every run are still read, the
+# import lines in the log of an imported run, and the logs of the runs in the instance
+# of the session that started that one. Nothing of what they say about a listed
+# session is printed. Without the file every session stays. No script writes it.
 # docs/finished-sessions.md describes all of this.
 #
 # Needs jq and koto, and for late and full git and gh. Runs under any POSIX
@@ -75,7 +93,7 @@ mode=${1:-over}
 case $mode in
 over | last | store) limit=3 ;;
 late) limit=14 ;; # koto's shared store alone can take six
-full | automatic) limit=40 ;;
+full | automatic | unread) limit=40 ;;
 *)
   echo "couldn't check: over.sh was started with an unknown word"
   exit 2
@@ -94,17 +112,35 @@ auto=
 tmp=
 child=
 dog=
+nevers=
+slow= # what to say when the time runs out, if that needs words of its own
 
 # finish STATUS REASON: the one way out. A no is remembered for the next pass;
-# a yes never is.
+# a yes never is. A reason can hold a name that somebody chose, so it's printed as
+# one line, with a question mark for each byte that isn't a plain character. A run
+# that a session on the list of those never searched holds too isn't named.
 finish() {
   trap '' TERM HUP INT
+  why=$2
+  case $nevers:$why in
+  ?*:*"run "*)
+    n=${why#*run }
+    n=${n%%[ ,]*}
+    ! held_by_never "$n" || why=${why%%run *}run${why#*run "$n"}
+    ;;
+  esac
+  case $why in
+  *[!\ -~]*)
+    why=$(printf '%s' "$why" | tr -c '\40-\176' '?' 2>/dev/null) || why=
+    case $why in '' | *[!\ -~]*) why="couldn't check: the reason holds characters that can't be shown" ;; esac
+    ;;
+  esac
   [ -z "$dog" ] || kill "$dog" 2>/dev/null
   [ -z "$tmp" ] || rm -rf "$tmp"
   if [ -n "$answering" ] && [ "$1" != 0 ]; then
-    { mkdir -p "$state/answers" && printf '%s\n' "$2" >"$state/answers/$unit"; } 2>/dev/null
+    { mkdir -p "$state/answers" && printf '%s\n' "$why" >"$state/answers/$unit"; } 2>/dev/null
   fi
-  printf '%s\n' "$2"
+  printf '%s\n' "$why"
   exit "$1"
 }
 unsure() { finish 2 "couldn't check: $1"; }
@@ -116,7 +152,7 @@ timed_out() {
   trap '' TERM HUP INT
   exec 2>/dev/null
   [ -z "$child" ] || kill -9 "$child" 2>/dev/null
-  unsure "reading the records took longer than $limit seconds"
+  unsure "${slow:-reading the records took longer than $limit seconds}"
 }
 trap timed_out TERM HUP INT
 
@@ -148,6 +184,70 @@ word() {
   rc=$?
   to=out
   [ "$rc" = 0 ] && line "$tmp/word"
+}
+
+# --- Koto's logs ---
+
+sessions=${KOTO_HOME:-$HOME/.koto}/sessions
+
+# unreadable N WHAT REASON: these can't be read. While that list names a session, they
+# may be that session's, so only what they are and how many is said. The mode store
+# doesn't read that list, so there it's always so.
+unreadable() {
+  [ -n "$nevers" ] || [ "$mode" = store ] || unsure "$3"
+  unsure "can't read $2 ($1), so this session stays; tell this machine's director"
+}
+
+half_said="one of koto's logs on this machine ends in half a line, so koto isn't asked anything; tell this machine's director"
+
+# whole_logs: every koto log on this machine ends in a line end. koto isn't asked
+# before that's known. Only the
+# last byte of each is read, and none that ends so is named. A log may just be being written, so
+# there's a second look. In the mode over, one answer does for all sessions of a pass,
+# which takes $pass_secs seconds at most; every other mode looks for itself.
+logs_whole=
+whole_logs() {
+  logs_whole=yes
+  odd_logs=
+  logs_pass=
+  logs_look=
+  if [ "$mode" = over ] && [ -f "$state/logs" ]; then
+    read -r logs_pass odd_logs 2>/dev/null <"$state/logs" || logs_pass=
+  fi
+  if [ "$mode" != over ] || [ "$logs_pass" != "$since" ] || [ -z "$odd_logs" ]; then
+    logs_look=yes
+    logs_end || { run sleep 0.3 && logs_end; } || true
+    [ "$mode" != over ] || { echo "$since $odd_logs" >"$state/logs"; } 2>/dev/null || true
+  fi
+  case $odd_logs in
+  whole) return 0 ;;
+  half) unsure "$half_said" ;;
+  esac
+  # What find or tail said, if they just looked.
+  why=
+  n=0
+  [ "$logs_look" != yes ] || while IFS= read -r line; do
+    n=$((n + 1))
+    [ "$n" != 1 ] || why=$line
+  done 2>/dev/null <"$tmp/err"
+  [ -z "$why" ] || unreadable "$n" "all folders of koto's runs" "koto's runs can't all be searched: $why"
+  unsure "koto's logs on this machine can't all be read, so koto isn't asked anything; tell this machine's director"
+}
+# logs_end: one look at them. Leaves whole, half or unread in $odd_logs.
+logs_end() {
+  odd_logs=unread
+  run find -L "$sessions/" -maxdepth 2 -type f -name 'koto-*.state.jsonl' -size +0 -print && mv "$tmp/out" "$tmp/logs" &&
+    run wc -l "$tmp/logs" && read -r logs_n _ <"$tmp/out" || return 1
+  case $logs_n in '' | *[!0-9]*) return 1 ;; esac
+  run find -L "$sessions/" -maxdepth 2 -type f -name 'koto-*.state.jsonl' -size +0 -exec tail -q -c 1 {} + || return 1
+  # As many line ends as logs, and nothing else.
+  while IFS= read -r logs_byte; do
+    [ -z "$logs_byte" ] || break
+    logs_n=$((logs_n - 1))
+  done <"$tmp/out" || return 1
+  odd_logs=half
+  [ -z "$logs_byte" ] && [ "$logs_n" -le 0 ] || return 1
+  odd_logs=whole
 }
 
 # --- The switch ---
@@ -224,14 +324,14 @@ fi
 # machine's own copy, and can say that a run isn't needed although the shared
 # store would have kept it. When any other setting of the store is missing, koto
 # says so itself. With KOTO_HOME set, koto doesn't take the store from the
-# environment. A file of koto's own that names the store isn't looked at. niwa
-# gives the question over none of the store's settings, so it isn't checked there.
+# environment. niwa gives the question over none of the store's settings, so this
+# is for the other modes.
 if [ -n "$shared" ] && [ "$mode" != over ]; then
   [ "${KOTO_SESSION_BACKEND-}" = cloud ] && [ -z "${KOTO_HOME-}" ] || unsure "koto's shared store isn't set here"
 fi
-[ "$mode" != store ] || finish 0 "the store is fine"
+[ "$mode" != store ] || [ -n "$switched" ] || finish 0 "the store is fine"
 case $switched:$mode in
-on:* | off:full | off:automatic) ;;
+on:* | off:full | off:automatic | *:unread | *:store) ;;
 # It was on when the session was marked and has been switched off since.
 *:late | *:last) finish 2 "not switched on here: removing finished sessions was switched off again" ;;
 *:over) finish 2 "not switched on here: removing finished sessions is switched off" ;;
@@ -273,6 +373,10 @@ watch() {
   dog=$!
 }
 watch
+if [ "$mode" = store ]; then
+  whole_logs
+  finish 0 "the store is fine"
+fi
 
 # --- The time one pass may take ---
 
@@ -322,30 +426,94 @@ case $inst in /*) ;; *) unsure "niwa named no instance" ;; esac
 inst=${inst%/}
 [ -d .niwa/sessions ] || unsure "niwa's session records aren't here"
 
+# --- The sessions that are never searched ---
+
+# shellcheck disable=SC2088  # printed like this
+never="~/.config/tsukumogami/sessions-never-searched"
+nevers=
+list=$HOME/.config/tsukumogami/sessions-never-searched
+[ -f "$list" ] && [ ! -L "$list" ] && [ -r "$list" ] || unsure "$never isn't a file this account can read"
+n=0
+line=
+while IFS= read -r line; do
+  n=$((n + 1))
+  line=${line%%#*}
+  line=${line%"${line##*[! 	]}"}
+  [ -n "$line" ] || continue
+  # 8-4-4-4-12, and nothing but lower-case hexadecimal digits.
+  case $line in
+  *[!0-9a-f-]* | *-*-*-*-*-*) line=odd ;;
+  ????????-????-????-????-????????????) ;;
+  *) line=odd ;;
+  esac
+  [ "$line" != odd ] || unsure "$never can't be used: line $n doesn't hold a full session id"
+  nevers="$nevers $line"
+  line=
+done <"$list" || unsure "$never isn't a file this account can read"
+[ -z "$line" ] || unsure "$never can't be used: its last line has no line end, so it may be cut off"
+# held_by_never RUN: a session that's never searched holds it, by koto's note, or it's
+# that session's anchor.
+held_by_never() {
+  for f in $nevers; do
+    [ "$1" != "anchor-$f" ] || return 0
+    f=$sessions/$1/ctx/koto/links/held-by/anchor-$f
+    if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
+  done
+  return 1
+}
+# never_named ID: ID is on that list.
+never_named() { case "$nevers " in *" $1 "*) return 0 ;; esac; return 1; }
+# never_starter ID: the same for the session that started this one.
+never_starter() { ! never_named "$1" || unsure "$never names the session that started this one, so its koto runs can't be looked at"; }
+
 # --- What koto is asked, and in which store ---
+
+# half_line FILE...: one of these outputs of koto's says that a log ends in half a
+# line, or they can't be searched.
+half_line() {
+  grep -E 'truncated final line|failed to parse last event line' "$@" >/dev/null 2>&1
+  [ $? != 1 ]
+}
+# run_koto ENVIRONMENT... koto ...: run, once the logs are known to be whole. A koto
+# that then still speaks of half a line has answered nothing, whatever its status.
+run_koto() {
+  [ -n "$logs_whole" ] || whole_logs
+  run "$@"
+  koto_rc=$rc
+  [ ! -s "$tmp/err" ] || ! half_line "$tmp/err" || unsure "$half_said"
+  [ "$koto_rc" = 0 ] || [ ! -s "$tmp/out" ] || ! half_line "$tmp/out" || unsure "$half_said"
+  rc=$koto_rc
+  return "$rc"
+}
 
 # In the modes over and last koto reads this machine's own copy, which needs no
 # credentials. Otherwise it reads its configured store, and anything on its
 # standard error fails the read: koto answers from the local copy with only a
 # warning there when the shared store doesn't answer. finished-list.sh shows
 # those words. With $FINISHED_LIST_LOCAL, the reads that would refresh koto's
-# own files on this machine use its copy.
+# own files on this machine use its copy. For koto's list of runs, any warning fails
+# the read, in every mode.
 ask_koto() {
   here=
   case $mode in over | last) here=yes ;; esac
   case "${FINISHED_LIST_LOCAL-}:$1 $2" in "yes:session origin" | "yes:session list" | "yes:decisions list") here=yes ;; esac
   if [ -n "$here" ]; then
-    run env KOTO_SESSION_BACKEND=local koto "$@"
+    run_koto env KOTO_SESSION_BACKEND=local koto "$@" && { [ "$1 $2" != "session list" ] || [ ! -s "$tmp/err" ]; }
     return
   fi
-  run koto "$@" && [ ! -s "$tmp/err" ] && return
+  run_koto koto "$@" && [ ! -s "$tmp/err" ] && return
   pass_on "$tmp/err"
   return 1
 }
-# pass_on FILE: koto's own words, for finished-list.sh. Never with a sign-in.
+# runs_in FOLDER: koto's list of the runs in it, from this machine's files.
+runs_in() { run_koto env KOTO_SESSION_BACKEND=local koto session list --execution-dir "$1" && [ ! -s "$tmp/err" ]; }
+# pass_on FILE: koto's own words, for finished-list.sh. Never with a sign-in, and not
+# at all while the list of sessions that are never searched names one: they can quote
+# a record.
 pass_on() {
   [ -s "$1" ] && [ -n "${FINISHED_LIST_UNREAD-}" ] || return 0
-  words=$(tr '[:cntrl:]' ' ' 2>/dev/null <"$1")
+  words=$(tr '[:cntrl:]' ' ' 2>/dev/null <"$1" | tr -c '\40-\176' '?' 2>/dev/null)
+  [ -z "$nevers" ] || words="(left out, because some sessions on this machine are never searched)"
   for secret in "${GH_TOKEN-}" "${GITHUB_TOKEN-}" "${KOTO_SESSION_CLOUD_ACCESS_KEY-}" "${KOTO_SESSION_CLOUD_SECRET_KEY-}"; do
     [ -n "$secret" ] || continue
     case $words in *"$secret"*) words="(left out, because a sign-in is in it)" ;; esac
@@ -353,6 +521,8 @@ pass_on() {
   printf '%.300s\n' "$words" 2>/dev/null >>"$FINISHED_LIST_UNREAD.koto"
 }
 
+newline='
+'
 uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
 # store_matches ID: koto must resolve the store the session was recorded in.
@@ -374,12 +544,16 @@ store_matches() {
 
 # unread FILTER REASON: koto's answer in $tmp/out was refused. When it names
 # something koto couldn't read, that's said, and otherwise REASON. FILTER picks
-# those entries. finished-list.sh shows them, from $FINISHED_LIST_UNREAD.
+# those entries. finished-list.sh shows them, from $FINISHED_LIST_UNREAD. They name runs,
+# and koto's reason can quote a record, so while the list of sessions that are never
+# searched names one, each is only the word unnamed.
 unread() {
   to=unread
-  run jq -rs "$1"' | ((if type == "object" then [.machine, .session, .part, .record, .id, .reason, .detail] | map(strings) | join(", ")
-      elif type == "string" then . else "" end) as $words | if $words == "" then tojson else $words end)
-    | gsub("[[:cntrl:]]+"; " ") | if length > 300 then .[:300] + "..." else . end' "$tmp/out" || true
+  # shellcheck disable=SC2016
+  run jq -rs --arg nevers "$nevers" "$1"' | (if $nevers != "" then "unnamed"
+    else (if type == "object" then [.machine, .session, .part, .record, .id, .reason, .detail] | map(strings) | join(", ")
+      elif type == "string" then . else "" end) as $words | if $words == "" then tojson else $words end end)
+    | gsub("[\\p{C}\\p{Zl}\\p{Zp}]+"; " ") | if length > 300 then .[:300] + "..." else . end' "$tmp/out" || true
   to=out
   [ -s "$tmp/unread" ] || unsure "$2"
   [ -z "${FINISHED_LIST_UNREAD-}" ] || cat "$tmp/unread" 2>/dev/null >>"$FINISHED_LIST_UNREAD"
@@ -389,7 +563,7 @@ unread() {
 # --- When the session was last given something to do ---
 
 # For jq: a UTC time as seconds.
-jq_time='def t: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+jq_time='def t: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z\\z")
   then sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 else error("not a time") end; '
 
 # For jq: a result names nothing that somebody still has to do. Only fields
@@ -461,23 +635,30 @@ last_prompt() {
 # list_runs: the koto runs in the instance, as koto lists them, in
 # $tmp/run-list. Only this machine's files are read.
 list_runs() {
-  run env KOTO_SESSION_BACKEND=local koto session list --execution-dir "$inst" ||
-    unsure "koto can't list the runs of this session"
+  runs_in "$inst" || unsure "koto can't list the runs of this session"
   mv "$tmp/out" "$tmp/run-list" || unsure "koto's list of this session's runs can't be read"
+}
+
+# names_in FILE: the names in a list of koto's, in $tmp/out, and a dot after the
+# last one: without it, some may be missing.
+names_in() {
+  run jq -rs '
+    if length != 1 or (.[0].sessions | type) != "array" then error("odd") else .[0].sessions end
+    | (.[] | .id
+      | if type == "string" and test("^[A-Za-z0-9_-][A-Za-z0-9._-]*\\z") then . else error("odd") end), "."' "$1"
+}
+
+# run_names: the names of the koto runs in the instance, in $tmp/run-names.
+run_names() {
+  list_runs
+  names_in "$tmp/run-list" && mv "$tmp/out" "$tmp/run-names" || unsure "koto's list of this session's runs can't be read"
 }
 
 # none_imported: no koto run in the instance was brought here from another
 # machine. Such a run keeps the session, whoever called it finished. One that
 # was started over since says so only in the first line of its log.
 none_imported() {
-  list_runs
-  # The names, and a dot after the last one: without it, some may be missing.
-  run jq -rs '
-    if length != 1 or (.[0].sessions | type) != "array" then error("odd") else .[0].sessions end
-    | (.[] | .id
-      | if type == "string" and test("^[A-Za-z0-9_-][A-Za-z0-9._-]*$") then . else error("odd") end), "."' "$tmp/run-list" ||
-    unsure "koto's list of this session's runs can't be read"
-  mv "$tmp/out" "$tmp/run-names" || unsure "koto's list of this session's runs can't be read"
+  run_names
   name=
   while IFS= read -r name && [ "$name" != . ]; do
     log=${KOTO_HOME:-$HOME/.koto}/sessions/$name/koto-$name.state.jsonl
@@ -505,7 +686,9 @@ none_copied() {
   run find -L "${KOTO_HOME:-$HOME/.koto}/sessions" "$end" -maxdepth 4 \
     \( -path '*/ctx/koto/imported-from' -o -name imported-from.end \) -print || {
     IFS= read -r why 2>/dev/null <"$tmp/err" || why=
-    unsure "koto's runs can't all be searched: $why"
+    n=0
+    { while IFS= read -r line; do n=$((n + 1)); done <"$tmp/err"; } 2>/dev/null
+    unreadable "$n" "all folders of koto's runs" "koto's runs can't all be searched: $why"
   }
   set --
   file=
@@ -513,7 +696,15 @@ none_copied() {
   [ "$file" = "$end" ] || unsure "koto's runs can't all be searched for copies of this session's"
   [ $# -gt 0 ] || return 0
   copied_from $# "$@" || {
-    for file; do copied_from 1 "$file" || unsure "can't read $file"; done
+    bad=0
+    for file; do
+      copied_from 1 "$file" && continue
+      bad=$((bad + 1))
+      [ "$bad" != 1 ] || which=$file
+      # One is enough where its name is said.
+      [ -n "$nevers" ] || break
+    done
+    [ "$bad" = 0 ] || unreadable "$bad" "koto's notes on which run another one is a copy of" "can't read $which"
     unsure "it can't be read which koto runs are copies of others"
   }
   [ "$out" = no ] || kept "a koto run is a copy of one of its runs, so it's kept"
@@ -521,7 +712,14 @@ none_copied() {
   # the run here. The folder it came from still says so.
   word real_path "$inst" || unsure "its instance can't be opened"
   real_inst=$out
-  for file; do came_from_here "${file%/ctx/koto/imported-from}"; done
+  bad=0
+  for file; do
+    came_from_here "${file%/ctx/koto/imported-from}" && continue
+    bad=$((bad + 1))
+    [ "$bad" != 1 ] || which=$why
+    [ -n "$nevers" ] || break
+  done
+  [ "$bad" = 0 ] || unreadable "$bad" "koto's logs of imported runs, or the folders that they name" "$which"
 }
 # copied_from N FILE...: whether one of these N files names a run of this
 # session, as yes or no in $out. Fails if one of them can't be read.
@@ -529,43 +727,47 @@ copied_from() {
   n=$1
   shift
   # shellcheck disable=SC2016
-  word jq -rs --argjson n "$n" --slurpfile list "$tmp/run-list" '
-    if length != $n or any(.[]; type != "object" or (.from_session | type) != "string" or .from_session == "") then error("odd") else . end
+  word jq -rn --argjson n "$n" --slurpfile list "$tmp/run-list" '
+    [inputs | {of: ., in: input_filename}]
+    | if length != $n or (map(.in) | unique | length) != $n then error("odd") else map(.of) end
+    | if any(.[]; type != "object" or (.from_session | type) != "string" or .from_session == "") then error("odd") else . end
     | if any(.[]; .from_session | IN($list[0].sessions[].id)) then "yes" else "no" end' "$@" &&
     case $out in yes | no) ;; *) return 1 ;; esac
 }
 # came_from_here RUN: keeps the session if the koto run in this folder was
 # imported from the instance or a folder in it. Its log says from which, once
-# for each import.
+# for each import. Fails when that can't be read, and says so in $why.
 came_from_here() {
   log=$1/koto-${1##*/}.state.jsonl
-  [ -f "$log" ] && [ ! -L "$log" ] || unsure "can't read $log"
-  word grep -cE '"type": ?"session_imported"' "$log" || unsure "can't read $log"
+  why="can't read $log"
+  [ -f "$log" ] && [ ! -L "$log" ] || return 1
+  word grep -cE '"type": ?"session_imported"' "$log" || return 1
   n=$out
-  run grep -E '"type": ?"session_imported"' "$log" || unsure "can't read $log"
-  mv "$tmp/out" "$tmp/imports" || unsure "can't read $log"
+  run grep -E '"type": ?"session_imported"' "$log" || return 1
+  mv "$tmp/out" "$tmp/imports" || return 1
   # The folders, and a dot after the last one: without it, some may be missing.
   # shellcheck disable=SC2016
   run jq -rs --argjson n "$n" '
     if length != $n or any(.[]; .type != "session_imported" or (.payload.from_workspace | type) != "string") then error("odd") else . end
     | (.[].payload.from_workspace | if startswith("/") and (test("[[:cntrl:]]") | not) then . else error("odd") end), "."' "$tmp/imports" ||
-    unsure "can't read $log"
-  mv "$tmp/out" "$tmp/folders" || unsure "can't read $log"
+    return 1
+  mv "$tmp/out" "$tmp/folders" || return 1
   from=
   while IFS= read -r from && [ "$from" != . ]; do
     ! in_instance "$from" || kept "a koto run is a copy of one of its runs, so it's kept"
     # A folder that's gone can only be compared as it was written down.
     [ -d "$from" ] || continue
-    word real_path "$from" || unsure "can't open the folder named in $log"
+    word real_path "$from" || {
+      why="can't open the folder named in $log"
+      return 1
+    }
     ! in_instance "$out" || kept "a koto run is a copy of one of its runs, so it's kept"
   done <"$tmp/folders"
-  [ "$from" = . ] || unsure "can't read $log"
+  [ "$from" = . ]
 }
 # none_elsewhere ID: koto has no note that the session holds a run outside its
-# instance. koto writes that note into a run, but newer versions leave it out for
-# a run that was opened outside the folder the session started in, so such a run
-# mostly isn't seen. What a run with the note is worth isn't looked into: it keeps
-# the session. Comes after none_imported, which leaves the names of the runs in the
+# instance. What a run with the note is worth isn't looked into: it keeps the
+# session. Comes after none_imported, which leaves the names of the runs in the
 # instance in $tmp/run-names.
 none_elsewhere() {
   for f in "${KOTO_HOME:-$HOME/.koto}"/sessions/*/ctx/koto/links/held-by/; do
@@ -575,8 +777,10 @@ none_elsewhere() {
     name=${f%/ctx/koto/links/held-by/}
     name=${name##*/}
     case $name in anchor-*) continue ;; esac
-    run grep -xF -e "$name" "$tmp/run-names" && line "$tmp/out" && [ "$out" = "$name" ] ||
-      unsure "it holds the koto run $name outside its instance, and that isn't looked into"
+    run grep -xF -e "$name" "$tmp/run-names" && line "$tmp/out" && [ "$out" = "$name" ] && continue
+    ! held_by_never "$name" ||
+      unsure "it holds a koto run outside its instance, and that isn't looked into; tell this machine's director"
+    unsure "it holds the koto run $name outside its instance, and that isn't looked into"
   done
 }
 # in_instance FOLDER: it's the instance or below it, by whole names.
@@ -669,39 +873,65 @@ ended_well() {
 # anchor, that it's finished (finished.sh), and hasn't taken that back. It can
 # record there too that it wants to keep the session, and then nothing else
 # counts until it takes that back or says later that the work is finished.
+# finished.sh puts into the word which of the owner's answers were read, and
+# whether the manager confirmed that the session's run stayed on this machine, and
+# that no run it made outside its own folders has an open question to the owner or
+# an unread answer. The last one is good only with the time up to which it covers
+# answers, from before finished.sh first looked. Only the latest word counts. They're
+# left in $named, $confirmed, $outside and $as_of, and the word's own time in $worded.
 said_finished() {
   ask_koto session origin "anchor-$1" || unsure "koto can't say which session started this one"
   # shellcheck disable=SC2016
   word jq -rs --arg a "anchor-$1" '
     if length != 1 or .[0].session != $a then error("odd") else .[0].origin end
     | if .state == "dispatched" and .dispatcher_kind == "anchor"
-          and (.dispatcher | type == "string" and test("^anchor-[0-9a-z-]+$")) then .dispatcher
+          and (.dispatcher | type == "string" and test("^anchor-[0-9a-z-]+\\z")) then .dispatcher
       elif .state == "none" or .state == "unrecorded" then "none"
       else error("odd") end' "$tmp/out" || unsure "koto can't say which session started this one"
   [ "$out" != none ] || return 1
   dispatcher=$out
+  never_starter "${dispatcher#anchor-}"
   ask_koto decisions list "$dispatcher" --format v1 --kind judgment ||
     unsure "koto can't read what the session that started this one recorded"
   # koto lists a damaged record as "unreadable", whatever was asked for. It may
   # be the one that takes the word back, and then the word still counts there.
   # shellcheck disable=SC2016
   word jq -rs --arg d "$dispatcher" --arg w "$1" "$jq_time"'
+    def pointers: (.evidence // []) | if type != "array" or any(.[]; type != "object" or (.kind | type) != "string" or (.value | type) != "string")
+      then error("odd") else map(select(.kind == "pointer") | .value) end;
+    def answers: map(select(startswith("read:")) | .[5:] | if test("^[A-Za-z0-9-]{1,80}/[0-9]{12}\\z") then . else error("odd") end) | join(",");
+    def as_of($word): map(select(startswith("as-of:")) | .[6:])
+      | if . == [] then "none" elif length == 1 and (.[0] | t) <= ($word | t) then .[0] else error("odd") end;
     if length != 1 or .[0].session != $d or (.[0].decisions | type) != "array" then error("odd") else . end
     | [.[0].decisions[]
        | if (.status | type) != "string" or .status == "unreadable" or (.decision | type) != "object" then error("odd") else . end
        | select(.status == "in-effect")
-       | .decision | select(.kind == "judgment" and .outcome == "settled")
+       | .decision
+       | if any(.kind, .outcome; type != "string") or (.subject | type) != "object" or (.subject.what | type | IN("string", "null") | not) then error("odd") else . end
+       | select(.kind == "judgment" and .outcome == "settled")
        | .subject.what as $s | select($s == "finished:" + $w or $s == "keep:" + $w)
-       | {keep: ($s == "keep:" + $w), time, t: (.time | t)}]
+       | {keep: ($s == "keep:" + $w), time, evidence, t: (.time | t)}]
     | (map(select(.keep)) | max_by(.t)) as $k | (map(select(.keep | not)) | max_by(.t)) as $f
-    | if $k != null and ($f == null or $k.t >= $f.t) then "keep \($k.time[:16])" else $f.time // "none" end' "$tmp/out" ||
+    | if $k != null and ($f == null or $k.t >= $f.t) then "keep \($k.time[:16])"
+      elif $f == null then "none"
+      else ($f | pointers) as $p | def said($x): if any($p[]; . == $x) then "yes" else "no" end;
+        "\($f.time) \(said("stayed-on-this-machine")) \(said("no-unread-answers-outside")) \($p | as_of($f.time)) \($p | answers)" end' "$tmp/out" ||
     unread '.[0] | .decisions? | arrays | .[] | select(.status? == "unreadable" or (.decision? | type) != "object")' \
       "koto can't read what the session that started this one recorded"
   case $out in
   none) return 1 ;;
   "keep "*) asked_to_keep "${out#keep }" ;;
   esac
-  after "$out" "it was called finished" "record finished again"
+  named=${out##* }
+  confirmed=${out#* }
+  outside=${confirmed#* }
+  as_of=${outside#* }
+  as_of=${as_of%% *}
+  outside=${outside%% *}
+  confirmed=${confirmed%% *}
+  [ "$as_of" != none ] || outside=no
+  worded=${out%% *}
+  after "$worded" "it was called finished" "record finished again"
 }
 
 # asked_to_keep TIME: names who asked for it. When that session is gone, only a
@@ -709,7 +939,7 @@ said_finished() {
 asked_to_keep() {
   by=.niwa/sessions/${dispatcher#anchor-}.json
   if [ -e "$by" ]; then
-    word jq -r '(.session_name // .instance_name // "") | if test("^[A-Za-z0-9._+-]{1,80}$") then . else error("odd") end' "$by" ||
+    word jq -r '(.session_name // .instance_name // "") | if test("^[A-Za-z0-9._+-]{1,80}\\z") then . else error("odd") end' "$by" ||
       out="the session that started it"
     kept "$out put it on its keep list at $1 UTC"
   fi
@@ -767,7 +997,7 @@ request_closed() {
     [ -f "$file" ] || unsure "koto's requests can't be searched"
     req=${file%/request.jsonl}
     req=${req##*/}
-    run koto request get "$req" || unsure "koto can't read one of this session's requests"
+    run_koto koto request get "$req" || unsure "koto can't read one of this session's requests"
     # shellcheck disable=SC2016
     word jq -rs --arg id "$1" "$jq_owed"'
       if length != 1 or (.[0].legs | type) != "object" then error("odd") else .[0] end
@@ -837,7 +1067,7 @@ own_request() {
     | if any($r.requested_by, $r.coordinator_of_record; type != "string" or . == "") then error("odd")
       elif any($r.requested_by, $r.coordinator_of_record; IN($own[])) then "opened"
       elif any($closers[]; IN($own[])) then "closed"
-      elif $r.requested_by | test("^[A-Za-z0-9_-][A-Za-z0-9._-]*$") then "by " + $r.requested_by
+      elif $r.requested_by | test("^[A-Za-z0-9_-][A-Za-z0-9._-]*\\z") then "by " + $r.requested_by
       else "unknown" end' "$tmp/out" "$1" || unsure "koto can't read one of this session's requests"
   opener=${out#by }
   case $out in
@@ -910,12 +1140,522 @@ nothing_mounted() {
 # real_path FOLDER: where it really is, with no link in it.
 real_path() { cd -P "$1" >/dev/null && pwd -P; }
 
+# --- What the owner answered ---
+
+# This looks at the questions that were answered. An answer counts as read when a
+# decision cites it, made by the session itself or by the one that started it, or
+# when the manager's word names it. Every answer counts, also one that a later one took the place of, and
+# also a question that was settled from what the owner had said before.
+
+# owner_answers ID: the session has no question open and no answer of the owner's
+# unread, and, if it ever asked the owner, its run stayed on this machine. Comes
+# after run_names and said_finished.
+owner_answers() {
+  asked_owner=
+  unplaced=
+  questions "$1"
+  gone_runs "$1"
+  q=
+  { IFS= read -r q <"$tmp/questions"; } 2>/dev/null || unsure "koto's runs can't all be searched for its questions"
+  [ "$q" != . ] || [ -n "$unplaced" ] || return 0
+  starter_runs "$1"
+  # Whose decisions count, and which runs have to have stayed here.
+  { grep -v '^anchor-' "$tmp/run-names" && printf '%s\n' "anchor-$1" && lines_of "$tmp/held"; } >"$tmp/readers" &&
+    { lines_of "$tmp/run-names" "$tmp/mine" "$tmp/held" "$tmp/beside" && printf '%s\n' "anchor-$1"; } >"$tmp/whose" ||
+    unsure "the temporary folder can't be written to"
+  showable >"$tmp/showable" || unsure "the temporary folder can't be written to"
+  q=
+  hidden="an answer of the owner's can't be shown here; tell this machine's director"
+  while IFS=' ' read -r q asker && [ "$q" != . ]; do
+    printf '%s\n' "$asker" >>"$tmp/whose" || unsure "the temporary folder can't be written to"
+    [ "$mode" != unread ] || ! held_by_never "$asker" || unsure "$hidden"
+    answers_to "$q" "$1"
+  done <"$tmp/questions"
+  [ "$q" = . ] || unsure "koto's runs can't all be searched for its questions"
+  # This asks koto's shared store too, and fails when it can't be reached.
+  case $mode in
+  over | last) ;;
+  *) ask_koto session origin "anchor-$1" || unsure "koto can't say which session started this one" ;;
+  esac
+  [ -z "$asked_owner$unplaced" ] || none_outside
+  [ -n "$asked_owner$unplaced" ] || return 0
+  [ -z "$asked_owner" ] || [ "$confirmed" = yes ] || [ "$mode" = unread ] ||
+    unfinished "nobody confirmed that its koto run stayed on this machine; finished.sh asks for that"
+  # Each name once, and a dot after the last one: without it, some may be missing.
+  run jq -Rrs 'split("\n") | map(select(. != "" and . != ".")) | unique[], "."' "$tmp/whose" && mv "$tmp/out" "$tmp/all-names" ||
+    unsure "the temporary folder can't be written to"
+  none_listed
+  [ -z "$asked_owner" ] || no_other_machine
+}
+
+# none_outside: the manager confirmed it. Asked of a session that asked the owner, and
+# when $tmp/gone has answers. The time up to which the word covers answers has to be
+# later than each of those, and one whose time can't be read keeps the session. In the
+# mode unread, $as_of is the time that finished.sh was given, or empty.
+none_outside() {
+  if [ -n "$unplaced" ]; then
+    # shellcheck disable=SC2016
+    word jq -nr --arg as_of "$as_of" --rawfile gone "$tmp/gone" "$jq_time"'
+      [$gone | split("\n")[] | select(. != "" and . != ".") | split(" ")[2] | t] as $at
+      | if $at == [] then error("odd") elif ($as_of | IN("", "none") | not) and ($as_of | t) > ($at | max) then "later" else "not later" end' ||
+      unsure "koto can't say when the owner answered a question whose koto run isn't here any more"
+    [ "$out" = later ] || [ "$mode" != unread ] || [ -z "$as_of" ] ||
+      unfinished "the owner answered something since the first step; run finished.sh again with nothing but the session"
+    [ "$out" = later ] || [ "$outside" != yes ] || [ "$mode" = unread ] ||
+      unfinished "nobody confirmed that no koto run it made outside its own folders has an open question to the owner or an unread answer, not since the owner's last answer; finished.sh asks"
+  fi
+  [ "$outside" = yes ] || [ "$mode" = unread ] ||
+    unfinished "nobody confirmed that no koto run it made outside its own folders has an open question to the owner or an unread answer; finished.sh asks for that"
+}
+
+# lines_of FILE...: their lines, read by the shell itself, so that none is missing
+# without a word.
+lines_of() {
+  for f in "$@"; do
+    while IFS= read -r line; do
+      printf '%s\n' "$line" || return 1
+    done <"$f" || return 1
+  done
+}
+
+# found_all N: what find printed, without $end, in $tmp/list. $end has to be there N
+# times, and the shell itself looks, so that no missing line goes unnoticed.
+found_all() {
+  n=0
+  while IFS= read -r f; do
+    if [ "$f" = "$end" ]; then n=$((n + 1)); else printf '%s\n' "$f" || return 1; fi
+  done <"$tmp/out" >"$tmp/list" && [ "$n" = "$1" ]
+}
+
+# questions ID: every question the session asked, as <session id>/<question id> and
+# the name of the run it's in, in $tmp/questions, with a dot after the last one. Its
+# own are those in its anchor and in the runs in its instance, and any other that
+# koto's record says it asked. A record that was cut off may have lost that, so one
+# anywhere keeps the session.
+questions() {
+  # These files in $tmp come last: without them, some may be missing.
+  end=$tmp/decisions.end
+  last_one=$tmp/end.json
+  { printf '%s\n' "$1" >"$end" && echo '{"kind":"end","type":"end"}' >"$last_one"; } 2>/dev/null ||
+    unsure "the temporary folder can't be written to"
+  # The first grep finds what names it, and the second those without the brace at
+  # their end; both find $end. find ends with 1 when one of them finds nothing in
+  # some files. What can't be read is on standard error.
+  run find -L "$sessions" "$end" -maxdepth 5 \( -path '*/ctx/koto/decisions/[0-9]*[0-9]' -o -path '*/ctx/koto/decisions/[0-9]*.json' -o -name decisions.end \) \
+    -exec grep -lF -e "$1" {} + -exec grep -LE '\}[[:space:]]*$' {} +
+  [ ! -s "$tmp/err" ] && found_all 2 || unsure "koto's runs can't all be searched for its questions"
+  id=$1
+  name=anchor-$id
+  while [ "$name" != . ]; do
+    f=$sessions/$name/ctx/koto/decisions
+    [ ! -e "$f" ] || { [ -r "$f" ] && [ -x "$f" ]; } || unsure "its question records can't be fully read"
+    for f in "$f"/[0-9]*[0-9] "$f"/[0-9]*.json; do
+      if [ -e "$f" ] || [ -L "$f" ]; then
+        printf '%s\n' "$f" >>"$tmp/list" || unsure "the temporary folder can't be written to"
+      fi
+    done
+    IFS= read -r name || unsure "koto's list of this session's runs can't be read"
+  done <"$tmp/run-names"
+  printf '%s\n' "$last_one" >>"$tmp/list" || unsure "the temporary folder can't be written to"
+  set -f
+  IFS=$newline
+  # shellcheck disable=SC2046 # one argument for each line
+  set -- $(cat "$tmp/list")
+  unset IFS
+  set +f
+  # Who asked is in written_by, or in the decider.
+  # shellcheck disable=SC2016
+  run jq -rn --arg id "$id" --argjson n "$#" --rawfile names "$tmp/run-names" --rawfile files "$tmp/list" '
+    ("anchor-" + $id) as $a | ($names | split("\n")) as $own
+    | [inputs | if type != "object" or (.kind | type) != "string" then error("odd") else . end
+        | {q: ., in: input_filename, run: (input_filename | sub("/ctx/koto/decisions/[^/]*$"; "") | sub(".*/"; ""))}]
+    # One record in each file: none that holds two makes up for an empty one.
+    | if length != $n or (map(.in) | sort) != ($files | split("\n") | map(select(. != "")) | sort) or .[-1].q.kind != "end" then error("odd") else . end
+    | [.[] | select(.q.kind == "escalate")
+        | if (.q.decider | type) != "object" or any(.q.decider.anchor, .q.decider.harness; type | IN("object", "null") | not)
+            or any(.q.written_by, .q.decider.anchor.value, .q.decider.harness.value; type | IN("string", "null") | not)
+            or (.q.session | type) != "object" or any(.q.id, .q.session.id; type != "string") then error("odd") else . end
+        | select((.run | IN($a, $own[])) or .q.written_by == $a or .q.decider.anchor.value == $a or .q.decider.harness.value == $id)
+        | "\(.q.session.id)/\(.q.id) \(.run)"
+        | if test("^[A-Za-z0-9-]{1,80}/[0-9]{12} [A-Za-z0-9_-][A-Za-z0-9._-]*\\z") then . else error("odd") end]
+    | unique[], "."' "$@" && mv "$tmp/out" "$tmp/questions" || unsure "its question records can't be fully read"
+}
+
+# gone_runs ID: no koto run in which the session asked the owner something was
+# removed. koto keeps the answer with whoever answered, and a copy of the question
+# with the session's starter. An answer without its question leads to that copy,
+# which says whose question it was. Otherwise the session's transcripts are searched
+# for that run. Comes after questions. The manager's word doesn't change what this
+# says. The answers are left in $tmp/gone, each with the time it was given.
+gone_runs() {
+  what="koto can't say whether a koto run that asked the owner something is gone"
+  slow="$what: that took longer than $limit seconds"
+  run find -L "$sessions" "$end" -maxdepth 6 \( -path '*/ctx/koto/aimed/*/[0-9]*[0-9]' -o -path '*/ctx/koto/aimed/*/[0-9]*.json' -o -name decisions.end \) -print &&
+    [ ! -s "$tmp/err" ] && found_all 1 || unsure "$what"
+  if [ ! -s "$tmp/list" ]; then
+    slow=
+    return 0
+  fi
+  printf '%s\n' "$last_one" >>"$tmp/list" || unsure "the temporary folder can't be written to"
+  set -f
+  IFS=$newline
+  # shellcheck disable=SC2046 # one argument for each line
+  set -- "$1" $(cat "$tmp/list")
+  unset IFS
+  set +f
+  asker=$1
+  shift
+  # The questions that the owner answered, with the names of their runs.
+  # shellcheck disable=SC2016
+  run jq -rn --argjson n "$#" '
+    [inputs | if type != "object" or (.kind | type) != "string" then error("odd") else . end
+        | {a: ., in: input_filename, of: (input_filename | sub("/[^/]*\\z"; "") | sub(".*/"; ""))}]
+    | if length != $n or (map(.in) | unique | length) != $n or .[-1].a.kind != "end" then error("odd") else .[:-1] end
+    | [.[] | select(.a.kind == "settled-on-intent" or (.a.kind == "answer"
+          and (.a.decider | if type == "object" and (.kind | type) == "string" then .kind != "session" else error("odd") end)))
+        | if (.a.subject | type) != "object" or any(.a.subject.id, .a.subject.session; type != "string") then error("odd") else . end
+        | "\(.of)/\(.a.subject.id) \(.a.subject.session) \(.a.time | if type == "string" and test("^[0-9TZ:.-]+\\z") then . else "?" end)"
+        | if test("^[A-Za-z0-9-]{1,80}/[0-9]{12} [A-Za-z0-9_-][A-Za-z0-9._-]* [^ ]+\\z") then . else error("odd") end]
+    | unique[], "."' "$@" && mv "$tmp/out" "$tmp/answered" || unsure "$what"
+  q=
+  { true >"$tmp/list"; } 2>/dev/null || unsure "the temporary folder can't be written to"
+  while IFS=' ' read -r q name _ && [ "$q" != . ]; do
+    f=$sessions/$name/ctx/koto/decisions/${q#*/}
+    [ -e "$f" ] || f=$f.json
+    [ ! -e "$f" ] || printf '%s\n' "$f" >>"$tmp/list" || unsure "the temporary folder can't be written to"
+  done <"$tmp/answered"
+  [ "$q" = . ] || unsure "$what"
+  printf '%s\n' "$last_one" >>"$tmp/list" || unsure "the temporary folder can't be written to"
+  set -f
+  IFS=$newline
+  # shellcheck disable=SC2046 # one argument for each line
+  set -- $(cat "$tmp/list")
+  unset IFS
+  set +f
+  # Those whose question isn't in its run any more. Another run may have the name.
+  # shellcheck disable=SC2016
+  run jq -rn --argjson n "$#" --rawfile answered "$tmp/answered" --rawfile files "$tmp/list" '
+    [inputs | {q: ., in: input_filename} | if .q.kind == "end" then . elif (.q | type) != "object" or (.q.session | type) != "object"
+        or any(.q.kind, .q.id, .q.session.id; type != "string") then error("odd") else . end]
+    | if length != $n or (map(.in) | sort) != ($files | split("\n") | map(select(. != "")) | sort) or .[-1].q.kind != "end" then error("odd") else .[:-1] end
+    | map(.q | {key: "\(.session.id)/\(.id)", value: 1}) | from_entries as $here
+    | ($answered | split("\n")[] | select(. != "" and . != ".") | select($here[split(" ")[0]] == null)), "."' "$@" &&
+    mv "$tmp/out" "$tmp/gone" || unsure "$what"
+  q=
+  { IFS= read -r q <"$tmp/gone"; } 2>/dev/null || unsure "$what"
+  if [ "$q" = . ]; then
+    slow=
+    return 0
+  fi
+  [ -n "$dispatcher" ] || unsure "$what"
+  ask_koto decisions copies --in "$dispatcher" --child "anchor-$asker" --json || unsure "$what"
+  # shellcheck disable=SC2016
+  word jq -rs --arg d "$dispatcher" --rawfile gone "$tmp/gone" '
+    if length != 1 then error("odd") else .[0] end
+    | if type != "object" or .v != 1 or .session != $d or any(.accepted, .conflicting, .unlinked, .unread, .unreadable, .invalid, .missing; type != "array")
+        or any(.conflicting, .unlinked, .unread, .unreadable, .invalid, .missing; . != [])
+        or any(.accepted[]; type != "object" or (.source | IN("copy", "original") | not) or (.identity | type) != "string"
+          or (.record | type) != "object" or (.record.kind | type) != "string"
+          or (.record.kind == "escalate" and ((.record.subject | type) != "object" or (.record.subject.recipient | type) != "string"))) then error("odd") else . end
+    | ($gone | split("\n") | map(split(" ")[0] // "")) as $gone
+    | if any(.accepted[]; .source == "copy" and .record.kind == "escalate"
+        and ((.record.subject.recipient | startswith("session:") | not) or (.identity | IN($gone[])))) then "gone" else "none" end' "$tmp/out" ||
+    unsure "$what"
+  [ "$out" = none ] || kept "a koto run that asked the owner something isn't here any more"
+  in_transcripts "$asker"
+  slow=
+}
+
+# in_transcripts ID: no transcript of the session or its helpers has the name or the
+# id of a run in $tmp/gone. A name that's part of a longer one counts too. grep only
+# says in which files it found one, and nothing of what's in them is kept.
+in_transcripts() {
+  what="the session's transcripts can't be searched for a koto run that asked the owner something"
+  slow="$what: that took longer than $limit seconds"
+  for f in "$HOME"/.claude/projects "$HOME"/.claude/projects/*/; do
+    [ -r "$f" ] && [ -x "$f" ] || unsure "$what"
+  done
+  asker=$1
+  set --
+  for f in "$HOME"/.claude/projects/*/"$asker.jsonl"; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    [ -f "$f" ] && [ ! -L "$f" ] || unsure "$what"
+    set -- "$@" "$f"
+  done
+  [ $# -gt 0 ] || unsure "$what"
+  for f in "$HOME"/.claude/projects/*/"$asker"; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    [ -d "$f" ] && [ ! -L "$f" ] || unsure "$what"
+    # grep would pass over anything else in there.
+    run find "$f" ! -type f ! -type d -print && [ ! -s "$tmp/out" ] && [ ! -s "$tmp/err" ] || unsure "$what"
+    set -- "$@" "$f"
+  done
+  # What to look for, in a file. The last file searched always has the last text, so
+  # without its name in the answer the search wasn't whole.
+  q=
+  while IFS=' ' read -r q name _ && [ "$q" != . ]; do
+    printf '%s\n%s\n' "$name" "${q%/*}" || break
+  done <"$tmp/gone" >"$tmp/wanted"
+  [ "$q" = . ] && lines_of "$last_one" >>"$tmp/wanted" || unsure "$what"
+  run grep -rlF -f "$tmp/wanted" -- "$@" "$last_one" && [ ! -s "$tmp/err" ] || unsure "$what"
+  q=
+  { IFS= read -r q <"$tmp/out"; } 2>/dev/null || unsure "$what"
+  [ "$q" = "$last_one" ] ||
+    kept "its transcripts name a koto run that isn't here any more and in which the owner was asked something"
+  unplaced=yes
+}
+
+# showable: the runs among $tmp/readers that no session on the never-searched list
+# holds, so an answer in one of them may be shown. answers_to looks at the anchors.
+showable() {
+  while IFS= read -r name; do
+    case $name in anchor-* | . | '') continue ;; esac
+    held_by_never "$name" || printf '%s\n' "$name" || return 1
+  done <"$tmp/readers"
+}
+
+# starter_runs ID: the anchor of the session that started this one and the runs that
+# koto notes as held by it, in $tmp/held; the runs in that session's own instance, in
+# $tmp/beside; and the runs that koto notes as held by the session ID, in $tmp/mine.
+starter_runs() {
+  { true >"$tmp/held" && true >"$tmp/beside" && true >"$tmp/mine"; } 2>/dev/null || unsure "the temporary folder can't be written to"
+  [ -z "$dispatcher" ] || printf '%s\n' "$dispatcher" >"$tmp/held" || unsure "the temporary folder can't be written to"
+  for f in "$sessions"/*/ctx/koto/links/held-by/; do
+    [ -d "$f" ] || continue
+    [ -r "$f" ] && [ -x "$f" ] || unsure "it can't be read which session holds a koto run"
+    name=${f%/ctx/koto/links/held-by/}
+    name=${name##*/}
+    if [ -e "${f}anchor-$1" ] || [ -L "${f}anchor-$1" ]; then
+      case $name in '' | .* | *[!A-Za-z0-9._-]*) unsure "a koto run that it holds has an unexpected name" ;; esac
+      printf '%s\n' "$name" >>"$tmp/mine" || unsure "the temporary folder can't be written to"
+    fi
+    [ -n "$dispatcher" ] && { [ -e "$f$dispatcher" ] || [ -L "$f$dispatcher" ]; } || continue
+    case $name in '' | .* | *[!A-Za-z0-9._-]*) unsure "a koto run of the session that started it has an unexpected name" ;; esac
+    printf '%s\n' "$name" >>"$tmp/held" || unsure "the temporary folder can't be written to"
+  done
+  [ -n "$dispatcher" ] || return 0
+  by=.niwa/sessions/${dispatcher#anchor-}.json
+  [ -e "$by" ] || [ -L "$by" ] || return 0
+  word jq -rs 'if length != 1 then error("odd") else .[0].instance_path end
+    | if type == "string" and startswith("/") then . else error("odd") end' "$by" ||
+    unsure "niwa's record of the session that started it can't be read"
+  [ -d "$out" ] || return 0
+  runs_in "$out" && mv "$tmp/out" "$tmp/its-list" &&
+    names_in "$tmp/its-list" && mv "$tmp/out" "$tmp/beside" && [ "$(tail -n 1 "$tmp/beside")" = . ] ||
+    unsure "koto can't list the runs of the session that started it"
+}
+
+# answers_to QUESTION ID: koto's history of one question. Stops if it's open, or if
+# an answer of the owner's is unread; in the mode unread, prints that one instead.
+# While the list of sessions that are never searched names one, that needs the answer
+# to be in a run of the session or its starter that no session on it holds, or in the
+# anchor of one not on it. What koto names there as unread keeps the session too. The
+# modes over and last ask for this machine's copy, and koto names that in an entry of
+# its own, which is expected then.
+answers_to() {
+  ask_koto decisions history "$1" && mv "$tmp/out" "$tmp/history" || unsure "koto can't say what became of a question it asked"
+  [ -n "$here" ] && here=true || here=false
+  # shellcheck disable=SC2016
+  run jq -crs --arg q "$1" --argjson here "$here" --arg nevers "$nevers" --arg named "$named" --arg d "$dispatcher" --rawfile readers "$tmp/readers" --rawfile showable "$tmp/showable" "$jq_time"'
+    def odd: error("odd");
+    def id: type == "string" and test("^[0-9]{12}\\z");
+    def name: type == "string" and test("^[A-Za-z0-9_-][A-Za-z0-9._-]*\\z");
+    def places: (.id | id) and (.session | name) and (.session_id | type == "string" and test("^[A-Za-z0-9-]{1,80}\\z")) and (.time | t | type == "number");
+    def words: type | IN("string", "null");
+    if length != 1 then odd else .[0] end
+    | if type != "object" or .v != 1 or .identity != $q or (.open | type) != "boolean" or (.question | type) != "object"
+        or (.addressees | type) != "array" or any(.addressees[]; type != "object" or (.kind | type) != "string")
+        or (.entries | type) != "array" or any(.entries[]; type != "object"
+          # Nothing is known about any other kind of entry.
+          or (.entry | IN("raise", "answer", "pass-up", "attempt", "citing", "carried", "moot", "settled-on-intent", "unreadable") | not)) then odd else . end
+    | (if has("unread") then .unread else [] end) as $u
+    | if ($u | type) != "array" or any($u[]; type != "object" or keys != ["machine", "part", "reason"] or any(.[]; type != "string")) then odd else . end
+    | [$u[] | select(($here and .machine == "machine not known" and (.part | startswith("records aimed at questions of "))
+        and .reason == "the store is local here, so the bucket, which may hold more of them, wasn\u0027t asked") | not)] as $u
+    | [.entries[] | select(.entry == "answer")] as $answers
+    | [.entries[] | select(.entry == "settled-on-intent")] as $settled
+    | if any($answers[]; (places | not) or (.counted | type) != "boolean" or (.governs | type) != "boolean" or (.decider | type) != "object" or (.decider.kind | type) != "string"
+          or any(.text, .option, .meaning; words | not))
+        or any($settled[]; (places | not) or (.words | words | not))
+        or ($settled | map([.session, .id]) | unique | length) != ($settled | length)
+        or ($answers | map([.session, .id]) | unique | length) != ($answers | length)
+        or ($answers | map([.session_id, .id]) | unique | length) != ($answers | length) then odd else . end
+    | [$answers[] | select(.governs)] as $now
+    | if .answer == null then (if $now != [] then odd else . end)
+      elif ($now | length) != 1 or .open or .answer.id != $now[0].id or .answer.session != $now[0].session then odd else . end
+    | [.entries[] | select(.entry == "citing")] as $citing
+    | if any($citing[]; (.session | name | not) or (.cites | type) != "array" or any(.cites[]; type != "object" or (.session | name | not) or (.id | id | not)))
+      then odd else . end
+    | ($readers | split("\n")) as $readers | ($showable | split("\n")) as $showable | ($named | split(",")) as $named
+    | [$citing[] | select(.session | IN($readers[])) | .cites[] | [.session, .id]] as $cited
+    | if any($u[]; .part == "completion mark of the index of aimed records") then "index"
+      elif $u != [] or any(.entries[]; .entry == "unreadable") then "unreadable"
+      elif .open then "open"
+      else
+        (.question | [.label?, .question?, .text?, .problem?, .context?,
+          (.options? | arrays[] | objects | "\(.label // ""): " + ([.description, .meaning, .reason] | map(strings | select(. != "")) | join("; ")))]) as $asked
+        | ($nevers | split(" ") | map(select(. != "") | "anchor-" + .)) as $never
+        | (($answers[] | select(.decider.kind != "session")), ($settled[] | {session, session_id, id, time, text: .words, governs: false})
+          | select([.session, .id] | IN($cited[]) | not)
+          | select("\(.session_id)/\(.id)" | IN($named[]) | not)
+          # Whether the starter can mark it as seen: koto takes that for the answer of
+          # a person, in effect, that is in the anchor of the starter or below it.
+          | (.governs and .decider.kind == "person" and .reading == "verified"
+            and (.session | IN($d, $readers[:($readers | index($d)) // 0][]))) as $mark
+          | if $never == [] or (.session | IN($showable[]) or (startswith("anchor-") and (IN($never[]) | not)))
+            then {session, session_id, id, time, text, option, meaning, question: $asked, mark: $mark} else "hidden" end),
+        # Not the owner: only sessions were asked, and only sessions answered.
+        if (.addressees | length) > 0 and all(.addressees[]; .kind == "session") and all($answers[]; .decider.kind == "session") and $settled == []
+          then "session" else "owner" end
+      end' "$tmp/history" || unsure "koto can't say what became of a question it asked"
+  asked=
+  while IFS= read -r asked; do
+    case $asked in "{"* | hidden) ;; *) break ;; esac
+    [ "$asked" != hidden ] || unsure "$hidden"
+    [ "$mode" = unread ] || unfinished "the owner answered a question it asked, and nobody has read that; finished.sh shows the answer"
+    printf '%s\n' "$asked"
+  done <"$tmp/out"
+  case $asked in
+  session) ;;
+  owner) asked_owner=yes ;;
+  open) unfinished "a question it asked is still open" ;;
+  index) unsure "koto's index of answers isn't marked complete" ;;
+  unreadable) unsure "koto can't read all that belongs to a question it asked" ;;
+  *) unsure "koto can't say what became of a question it asked" ;;
+  esac
+}
+
+# --- Whether its run stayed on this machine ---
+
+# These two look at the runs whose names are in $tmp/all-names: the session's own and
+# those of the session that started it.
+elsewhere="a koto run of its, or of the session that started it, was continued on another machine"
+
+# none_listed: the file with the runs that were continued on another machine names
+# none of them. Without the file that isn't known. Nothing here ever writes it.
+none_listed() {
+  list=$HOME/.config/tsukumogami/runs-continued-elsewhere
+  # shellcheck disable=SC2088  # printed like this
+  shown="~/.config/tsukumogami/runs-continued-elsewhere"
+  [ -f "$list" ] && [ ! -L "$list" ] && [ -r "$list" ] || unsure "$shown isn't a file this account can read"
+  listed=
+  n=0
+  line=
+  while IFS= read -r line; do
+    n=$((n + 1))
+    case $line in
+    '' | '#'*) ;;
+    [!A-Za-z0-9_-]* | *[!A-Za-z0-9._-]*) unsure "$shown can't be used: line $n isn't the name of a koto session" ;;
+    *) listed="$listed $line" ;;
+    esac
+  done <"$list" || unsure "$shown isn't a file this account can read"
+  [ -z "$line" ] || unsure "$shown can't be used: its last line has no line end, so it may be cut off"
+  name=
+  while IFS= read -r name && [ "$name" != . ]; do
+    case "$listed " in *" $name "*) kept "$elsewhere, as $shown says" ;; esac
+  done <"$tmp/all-names"
+  [ "$name" = . ] || unsure "the temporary folder can't be written to"
+}
+
+# no_other_machine: their logs, and the files that koto keeps beside them, show no
+# sign of another machine. A log that's missing or can't be read, or that doesn't
+# say where the run began, keeps the session.
+no_other_machine() {
+  # The name koto gives this machine, as koto finds it.
+  me=
+  if run_koto env KOTO_SESSION_BACKEND=local koto config get machine.name; then
+    line "$tmp/out" && me=$out
+  elif [ "$rc" = 1 ] && [ ! -s "$tmp/out" ] && [ ! -s "$tmp/err" ]; then
+    me='?'
+  fi
+  word uname -n || me=
+  # shellcheck disable=SC2016
+  [ -n "$me" ] && word jq -nr --arg set "$me" --arg env "${KOTO_MACHINE_NAME-}" --arg host "$out" '
+    def valid: test("^[A-Za-z0-9._-]{1,64}\\z") and . != "unknown";
+    if ($env | valid) then $env elif $set != "?" then (if ($set | valid) then $set else error("odd") end)
+    else $host | split(".")[0] // "" | gsub("[^A-Za-z0-9._-]"; "-") | .[:64] | if IN("", "unknown") then "unknown-host" else . end end
+    | {me: ., host: $host} | tojson' || unsure "koto can't say what this machine is called"
+  me=$out
+  { true >"$tmp/list" && true >"$tmp/beside-logs"; } 2>/dev/null || unsure "the temporary folder can't be written to"
+  bad=0
+  name=
+  while IFS= read -r name && [ "$name" != . ]; do
+    # Of a run that a session on the list of those never searched holds too, the log
+    # is only read if the run is in the instance of this session or of its starter.
+    if held_by_never "$name" && ! grep -Fqx -e "$name" "$tmp/run-names" "$tmp/beside" 2>/dev/null; then
+      bad=$((bad + 1))
+      continue
+    fi
+    f=$sessions/$name/koto-$name.state.jsonl
+    if [ ! -f "$f" ] || [ -L "$f" ] || [ ! -r "$f" ]; then
+      # While the list of those never searched names a session, they're counted.
+      [ -n "$nevers" ] ||
+        unsure "the log of the koto run $name can't be read, so it can't be told where it ran"
+      bad=$((bad + 1))
+      continue
+    fi
+    printf '%s\n' "$f" >>"$tmp/list" || unsure "the temporary folder can't be written to"
+    f=${f%/*}/version.json
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      printf '%s\n' "$f" >>"$tmp/beside-logs" || unsure "the temporary folder can't be written to"
+    fi
+  done <"$tmp/all-names"
+  [ "$bad" = 0 ] || unsure "can't read koto's logs of some runs ($bad), so it can't be told where it ran; tell this machine's director"
+  [ "$name" = . ] && printf '%s\n' "$last_one" >>"$tmp/list" && printf '%s\n' "$last_one" >>"$tmp/beside-logs" ||
+    unsure "the temporary folder can't be written to"
+  set -f
+  IFS=$newline
+  # shellcheck disable=SC2046 # one argument for each line
+  set -- $(cat "$tmp/list")
+  unset IFS
+  set +f
+  # shellcheck disable=SC2016
+  word jq -nr --argjson n "$#" --argjson at "$me" '
+    def where($here): if type != "string" or . == "" then "unknown" elif . == $here then null else "sign" end;
+    reduce inputs as $e ({began: {}, sign: false};
+      input_filename as $f
+      | if ($e | type) != "object" or .whole then error("odd")
+        elif $e == {kind: "end", type: "end"} then .whole = true
+        elif $e.type == null then (if $e.schema_version == null then error("odd") else . end)
+        else
+          (if $e.type == "workflow_initialized" then $e.payload.machine | where($at.me)
+           elif $e.type == "session_imported" then "sign"
+           elif $e.type == "background_started" then $e.payload.machine | where($at.me)
+           elif $e.type == "session_superseded" then $e.payload.actor.host | where($at.host)
+           else null end) as $w
+          | if $w == "sign" then .sign = true elif $w == "unknown" then .unknown = true else . end
+          | if $e.type == "workflow_initialized" then .began[$f] = true else . end
+        end)
+    | if .whole != true then error("odd") elif .sign then "sign" elif .unknown or (.began | length) != $n - 1 then "unknown" else "none" end' "$@" ||
+    unsure "koto's logs of its runs, or of the session that started it, can't be read"
+  case $out in
+  none) ;;
+  sign) kept "$elsewhere, as koto's log shows" ;;
+  *) unsure "koto's logs don't say on which machine all of its runs, or its starter's, began" ;;
+  esac
+  # The files beside the logs name the machine by an id, which is never printed.
+  # They're only compared with each other.
+  set -f
+  IFS=$newline
+  # shellcheck disable=SC2046 # one argument for each line
+  set -- $(cat "$tmp/beside-logs")
+  unset IFS
+  set +f
+  [ "$*" != "$last_one" ] || return 0
+  # shellcheck disable=SC2016
+  word jq -nr --argjson n "$#" '[inputs]
+    | if length != $n or .[-1] != {kind: "end", type: "end"} then error("odd") else .[:-1] end
+    | map(.machine_id | if type == "string" and . != "" then . else error("odd") end)
+    | if unique | length == 1 then "same" else "other" end' "$@" ||
+    unsure "a version.json of koto's, beside the log of a run, can't be read"
+  [ "$out" = same ] || kept "$elsewhere, as koto's files beside the logs show"
+}
+
 # --- Open questions and pull requests: not in over mode ---
 
 no_questions() {
-  # The session's own questions are among these files. This sees one that koto
-  # can't read, but not a question another session asked. koto reads no link and
-  # nothing larger than 16 KiB.
+  # The session's own questions are among these files, and this finds one that koto
+  # can't read.
   set -- "$1" "$records"/[0-9]*
   if [ -e "$records" ]; then
     [ -r "$records" ] && [ -x "$records" ] || unsure "its question records can't be fully read"
@@ -944,7 +1684,7 @@ no_questions() {
       then error("odd") else .[0].questions | length end' "$tmp/out" || {
     if word jq -rs '.[0] | objects | del(.v, .at, .questions, .unread) | to_entries
       | map(select(.value | IN(null, false, 0, "", [], {}) | not) | .key | tojson) | select(length > 0) | join(", ") | .[:200]' "$tmp/out"; then
-      [ -z "${FINISHED_LIST_UNREAD-}" ] || printf '%s\n' "$out" 2>/dev/null >>"$FINISHED_LIST_UNREAD.fields"
+      [ -z "${FINISHED_LIST_UNREAD-}" ] || printf '%s\n' "$out" | tr -c '\n\40-\176' '?' 2>/dev/null >>"$FINISHED_LIST_UNREAD.fields"
       unsure "koto's list of open questions has a field that these scripts don't know: $out"
     fi
     unread '.[0] | objects | .unread | if type == "array" then .[] else values end' "koto can't list the open questions"
@@ -986,9 +1726,9 @@ default_branch() {
 }
 
 # one_origin GITDIR: the clone comes from one place and sends its branches there.
-# A pull request opened anywhere else isn't looked up, so any other remote, a
-# second address and a branch that follows an address of its own keep the
-# session. Read twice, because a list cut off at the end of a line looks whole.
+# Any other remote, a second address and a branch that follows an address of its
+# own keep the session. Read twice, because a list cut off at the end of a line
+# looks whole.
 one_origin() {
   set -- "$1" '^(remote\..*\.(url|pushurl)|remote\.pushdefault|branch\..*\.(remote|pushremote))$'
   run git config --file "$1/config" --get-regexp "$2" || unsure "one of its repositories doesn't say where it comes from"
@@ -1138,16 +1878,14 @@ pull_requests() {
   merged=${out#merged }
 }
 
-# koto_is_new: nothing is removed by a koto that says nothing about a question
-# it can't read, neither in its list of open questions (koto#1231) nor when it's
-# asked whether it needs the path (koto#1233). A line in the switch file has to
-# name the oldest koto; $oldest_koto counts when that's later. Asked last, so
-# that finished-list.sh can tell which sessions only wait for this.
+# koto_is_new: nothing is removed by a koto older than this needs. A line in the
+# switch file has to name the oldest koto; $oldest_koto counts when that's later.
+# Asked last, so that finished-list.sh can tell which sessions only wait for this.
 koto_is_new() {
   [ -n "$koto_needs" ] ||
     kept "finished, but nothing is removed until the switch file names the koto version this needs; docs/finished-sessions.md says which fixes it has to hold"
   ! older "$koto_needs" "$oldest_koto" || koto_needs=$oldest_koto
-  run koto version && line "$tmp/out" || unsure "koto's version can't be read"
+  run_koto koto version && line "$tmp/out" || unsure "koto's version can't be read"
   case $out in "koto "*" ("*")") ;; *) unsure "koto's version can't be read" ;; esac
   has=${out#koto }
   has=${has%% (*}
@@ -1178,7 +1916,7 @@ started_none() {
   # shellcheck disable=SC2016
   run jq -rn --arg id "$child_of" --arg u "$uuid" --argjson n "$#" '[inputs | if type != "object" then error("odd") else . end]
     | if length != $n then error("odd") else map(select(.parent_session.id? == $id)) end
-    | length, (.[] | if (.session_id | type == "string" and test($u)) and (.instance | type == "string" and test("^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$"))
+    | length, (.[] | if (.session_id | type == "string" and test($u)) and (.instance | type == "string" and test("^[A-Za-z0-9_+-][A-Za-z0-9._+-]*\\z"))
         then .session_id, .instance else "", "" end)' "$@" ||
     unsure "niwa's record of which session started which can't be read"
   mv "$tmp/out" "$tmp/started" || unsure "niwa's record of which session started which can't be read"
@@ -1230,6 +1968,7 @@ named() {
 who() {
   id=$1
   [ "$(printf '%s\n' "$id" | grep -E "$uuid")" = "$id" ] || unsure "niwa named a session by something that isn't an id"
+  ! never_named "$id" || kept "$never names it"
   # shellcheck disable=SC2016
   word jq -rs --arg id "$id" --arg p "$inst" --arg u "$uuid" '
     if length != 1 or (.[0] | type) != "object" then error("odd") else .[0] end
@@ -1242,7 +1981,7 @@ who() {
       elif (.dispatch_role // "worker") != "worker" or (.parent_session_id | type != "string" or (test($u) | not))
         then error("odd")
       elif (.dispatch_id | type == "string" and test($u))
-        then .dispatch_id + " " + (.session_name // "" | if test("^[A-Za-z0-9._+-]*$") then . else error("odd") end)
+        then .dispatch_id + " " + (.session_name // "" | if test("^[A-Za-z0-9._+-]*\\z") then . else error("odd") end)
       else error("odd") end' ".niwa/sessions/$id.json" || unsure "niwa's record of this session can't be read"
   case $out in
   person) kept "niwa's dispatch didn't start this session, so a person may have" ;;
@@ -1250,11 +1989,16 @@ who() {
   coordinator) kept "a director or manager is never removed automatically" ;;
   esac
   also_named=${out#* }
+  by=${out%% *}
+  # shellcheck disable=SC2016
+  word jq -rs '.[0].parent_session_id' ".niwa/sessions/$id.json" || unsure "niwa's record of this session can't be read"
+  never_starter "$out"
+  out=$by
   launch=.niwa-launch/${out%% *}.json
   # shellcheck disable=SC2016
   word jq -rs --arg id "$id" '
     if length != 1 or .[0].schema != "niwa.launch/v1" or .[0].session_id != $id then error("odd") else .[0] end
-    | (.session_name // "" | if test("^[A-Za-z0-9._+-]*$") then . else "" end) as $n
+    | (.session_name // "" | if test("^[A-Za-z0-9._+-]*\\z") then . else "" end) as $n
     | (if .attribution.kind == "person" then "person"
        elif .dispatch_role == "director" or .dispatch_role == "manager" then "coordinator"
        elif .attribution.kind != "agent" then "nobody"
@@ -1283,7 +2027,7 @@ not_needed() {
   ask_koto session needed "$1" || [ "$rc" != 0 ] ||
     unsure "koto can't say whether a run in $3 has ended"
   case $rc in
-  # Without those words it's no clear no. Versions before 0.61 say nothing.
+  # Without those words it's no clear no.
   0) { line "$tmp/out" && [ "$out" = "not needed" ]; } ||
     unsure "koto can't say whether a run in $3 has ended" ;;
   1) unfinished "$2" ;;
@@ -1315,6 +2059,12 @@ check() {
   ended_runs=
   undecided=
   answered=
+  dispatcher=
+  named=
+  confirmed=
+  outside=
+  as_of=
+  worded=
   [ "$mode" = over ] || store_matches "$id"
   if said_finished "$id"; then
     how="the session that started it says so"
@@ -1347,6 +2097,7 @@ check() {
   # folder that's there and can be read: koto can't decide about any other.
   not_needed "$job" "a koto run in its job folder hasn't ended" "its job folder"
   nothing_mounted
+  owner_answers "$id"
   [ "$mode" != over ] || return 0
   no_questions "$id"
   [ "$mode" != last ] || return 0
@@ -1362,6 +2113,57 @@ check() {
     unfinished "its koto request is closed, but no pull request of its branches was merged"
   fi
 }
+
+# not_kept ID: neither list names it. Reads niwa's records only, like who.
+not_kept() {
+  ! never_named "$1" || kept "$never names it"
+  [ -n "$keeps" ] || return 0
+  # shellcheck disable=SC2016
+  word jq -rs --arg id "$1" --arg keeps "$keeps" --arg folder "${inst##*/}" --arg u "$uuid" '
+    if length != 1 or (.[0] | type) != "object" or .[0].session_id != $id then error("odd") else .[0] end
+    | ($keeps | split(" ") | map(select(. != ""))) as $keeps
+    | if any($folder, .session_name, .instance_name; IN($keeps[])) then "kept"
+      elif .dispatch_id | type == "string" and test($u) then .dispatch_id else "none" end' ".niwa/sessions/$1.json" ||
+    unsure "niwa's record of this session can't be read"
+  launch=.niwa-launch/$out.json
+  if [ "$out" != kept ] && { [ -e "$launch" ] || [ -L "$launch" ]; }; then
+    # shellcheck disable=SC2016
+    word jq -rs --arg keeps "$keeps" '
+      if length != 1 or (.[0] | type) != "object" then error("odd") else .[0].session_name end
+      | if IN($keeps | split(" ")[] | select(. != "")) then "kept" else "none" end' "$launch" ||
+      unsure "niwa's record of how this session was started can't be read"
+  fi
+  [ "$out" != kept ] || kept "this machine's keep list names it"
+}
+
+# show_unread ID: the mode unread. The word counts for nothing here.
+show_unread() {
+  [ "$(printf '%s\n' "$1" | grep -E "$uuid")" = "$1" ] || unsure "the session is named by something that isn't an id"
+  dispatcher=anchor-${CLAUDE_CODE_SESSION_ID-}
+  never_starter "${CLAUDE_CODE_SESSION_ID-}"
+  named=
+  confirmed=
+  outside=
+  as_of=${FINISHED_AS_OF-}
+  not_kept "$1"
+  # Another session of this instance may be on one of the lists.
+  asker=$1
+  if [ -n "$keeps$nevers" ]; then
+    set -- .niwa/sessions/*.json
+    # shellcheck disable=SC2016
+    word jq -rs --arg p "$inst" --arg u "$uuid" --argjson n "$#" 'if length != $n or any(.[]; type != "object") then error("odd") else . end
+      | [.[] | select(.instance_path | strings | rtrimstr("/") == $p) | .session_id | if type == "string" and test($u) then . else error("odd") end] | "ids: " + join(" ")' "$@" ||
+      unsure "niwa's session records can't be read"
+    for f in ${out#ids: }; do not_kept "$f"; done
+  fi
+  set -- "$asker"
+  store_matches "$1"
+  run_names
+  owner_answers "$1"
+  [ -n "$asked_owner$unplaced" ] || finish 0 "it never asked the owner"
+  finish 0 "looked at all its questions"
+}
+[ "$mode" != unread ] || show_unread "$ids"
 
 how=
 seen=
