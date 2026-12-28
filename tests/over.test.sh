@@ -2659,7 +2659,7 @@ EOT
       unasked
     done
     mode_case store "$first: an earlier look of a pass said they're whole" 2 "$half" \
-      "$is; cut_log somebody; mkdir -p \"\$home/.local/state/tsukumogami/over\"; echo \"\$(date +%s) whole\" | tee \"\$home/.local/state/tsukumogami/over/logs\" >\"\$home/.local/state/tsukumogami/over/pass\""
+      "$is; cut_log somebody; mkdir -p \"\$home/.local/state/tsukumogami/over/\"{answers,began,slow,called,first}; at=\$(date +%s); echo \"\$at whole\" >\"\$home/.local/state/tsukumogami/over/logs\"; echo \"\$at 0 no\" >\"\$home/.local/state/tsukumogami/over/pass\""
     unasked
     mode_case store "$first: a log that is being written" 0 "the store is fine" "$is; cut_log somebody; (sleep 0.1; echo '\"}' >>\"$somebodys\") &"
     wait
@@ -2731,9 +2731,9 @@ EOT
     name="over: the same pass had found: $found"
     start
     logs=$home/.local/state/tsukumogami/over/logs
-    mkdir -p "${logs%/*}"
+    mkdir -p "${logs%/*}/"{answers,began,slow,called,first}
     at=$(date +%s)
-    echo "$at all" >"${logs%/*}/pass"
+    echo "$at 0 no" >"${logs%/*}/pass"
     echo "$at $found" >"$logs"
     prepare "$change"
     run over.sh over
@@ -3020,7 +3020,9 @@ b/.git"'
   t=$(($(date +%s) - s))
   expect 2 "$unsure reading the records took longer"
   [ "$t" -le 5 ] || fail "took $t seconds, not 3"
-  clock=$home/.local/state/tsukumogami/over/pass
+  kept_in=$home/.local/state/tsukumogami/over
+  clock=$kept_in/pass
+  no_turn="$unsure the time for one pass was used up"
   # earlier SECONDS: the last pass began SECONDS earlier than it did.
   earlier() {
     read -r at rest <"$clock"
@@ -3047,12 +3049,15 @@ b/.git"'
   name="over: and looks at the one that missed out"
   other second
   expect 2 "$unsure niwa's record"
-  name="over: once every session had its turn"
+  name="over: once every session had its turn, the slow one waits for one pass"
+  earlier 60
+  run over.sh
+  expect 2 "$no_turn"
   earlier 60
   run over.sh
   expect 0 "finished:"
   name="over: a pass from the future"
-  echo "$(($(date +%s) + 9000)) all" >"$clock"
+  echo "$(($(date +%s) + 9000)) 0 no" >"$clock"
   run over.sh
   expect 0 "finished:"
   name="over: a broken note about the pass"
@@ -3062,6 +3067,362 @@ b/.git"'
   if [ "$(id -u)" != 0 ]; then
     over "the pass can't be noted" 2 "$unsure the time a pass takes" 'mkdir -p "$home/.local/state"; chmod 500 "$home/.local/state"'
   fi
+
+  # What a pass keeps, and for how long.
+  # said_no: the session is looked at, and nobody has called it finished.
+  # Another one had no turn, so the round goes on.
+  said_no() {
+    start
+    kept_in=$home/.local/state/tsukumogami/over
+    clock=$kept_in/pass
+    records=$home/.koto/sessions/anchor-$M/ctx/koto/decisions
+    mkdir -p "$records"
+    echo '{"kind":"judgment","decision":{"subject":{"what":"finished:'"$W"'"}}}' >"$records/000000000001.json"
+    touch -t 202601021200 "$records/000000000001.json"
+    cp "$fake/word" "$work/said-word"
+    edit "$fake/word" '.decisions = []'
+    run over.sh
+    expect 2 "not finished: nobody has recorded its work as finished"
+    : >"$kept_in/missed"
+    rm -f "$kept_in/favoured"
+    cp "$work/said-word" "$fake/word"
+  }
+  # recorded ID: the manager has now recorded that ID is finished.
+  recorded() {
+    # On macOS, find compares whole seconds.
+    sleep 1.1
+    echo '{"kind":"judgment","decision":{"subject":{"what":"finished:'"$1"'"}}}' >"$records/000000000002.json"
+  }
+  name="over: a no is repeated while others wait for their turn"
+  said_no
+  earlier 60
+  run over.sh
+  expect 2 "not finished: nobody has recorded its work as finished"
+  name="over: the word given since counts in the next pass"
+  recorded "$W"
+  : >"$kept_in/missed"
+  earlier 60
+  run over.sh
+  expect 0 "finished:"
+  name="over: and after such a pass, a plain one"
+  said_no
+  recorded "$W"
+  : >"$kept_in/favoured"
+  earlier 60
+  run over.sh
+  expect 2 "not finished: nobody has recorded its work as finished"
+  : >"$kept_in/missed"
+  earlier 60
+  run over.sh
+  expect 0 "finished:"
+  name="over: the word given about another session doesn't count"
+  said_no
+  recorded "$A"
+  earlier 60
+  run over.sh
+  expect 2 "not finished: nobody has recorded its work as finished"
+  name="over: one word is looked at once"
+  said_no
+  recorded "$W"
+  edit "$fake/word" '.decisions = []'
+  earlier 60
+  run over.sh
+  expect 2 "not finished: nobody has recorded its work as finished"
+  : >"$fake/calls"
+  : >"$kept_in/missed"
+  earlier 60
+  run over.sh
+  expect 2 "not finished: nobody has recorded its work as finished"
+  [ ! -s "$fake/calls" ] || fail "asked koto again"
+  name="over: the word of a session that's never searched isn't looked for"
+  said_no
+  recorded "$W"
+  echo "$M" >"$nevers"
+  earlier 60
+  run over.sh
+  expect 2 "not finished: nobody has recorded its work as finished"
+  name="over: a word can't be looked for without niwa's record"
+  said_no
+  recorded "$W"
+  rm "$sess"
+  earlier 60
+  run over.sh
+  expect 2 "not finished: nobody has recorded its work as finished"
+
+  # Those called finished go before the others.
+  name="over: one called finished has no turn in this pass"
+  said_no
+  recorded "$W"
+  read -r at _ <"$clock"
+  echo "$at 3 yes" >"$clock"
+  run over.sh
+  expect 2 "$no_turn"
+  name="over: in the next pass, another one waits for it"
+  earlier 60
+  mkdir "$root/other"
+  cp "$sess" "$work/said-sess"
+  edit "$sess" 'del(.parent_session_id) | .instance_path = $p' --arg p "$root/other"
+  inst=$root/other
+  run over.sh
+  expect 2 "$no_turn"
+  cp "$work/said-sess" "$sess"
+  inst=$root/unit
+  run over.sh
+  expect 0 "finished:"
+  name="over: and then has its turn, in the same pass"
+  edit "$sess" 'del(.parent_session_id) | .instance_path = $p' --arg p "$root/other"
+  inst=$root/other
+  run over.sh
+  expect 2 "kept: no session is recorded"
+  name="over: one called finished that's gone holds up the others for one pass"
+  said_no
+  rm "$kept_in/answers/unit"
+  mkdir -p "$kept_in/called"
+  : >"$kept_in/called/gone"
+  edit "$sess" 'del(.parent_session_id)'
+  earlier 60
+  run over.sh
+  expect 2 "$no_turn"
+  earlier 60
+  run over.sh
+  expect 2 "kept: no session is recorded"
+  name="over: a word from the future doesn't put it before the others each time"
+  said_no
+  recorded "$W"
+  touch -t 209901010000 "$records/000000000002.json"
+  earlier 60
+  run over.sh
+  expect 2 "not finished: nobody has recorded its work as finished"
+  : >"$kept_in/missed"
+
+  # A kept answer never lets a session go, whatever it says.
+  for text in "finished: the session that started it says so" "0" ""; do
+    name="over: a kept answer that says '$text'"
+    said_no
+    printf '%s\n' "$text" >"$kept_in/answers/unit"
+    earlier 60
+    run over.sh
+    counted
+    [ "$rc" = 2 ] || fail "exit $rc"
+  done
+  works_on='printf "%s\n" "{\"type\":\"user\",\"timestamp\":\"2026-01-03T10:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"go on\"}}" >>"$script"'
+  for now_there in 'asks "$O"' 'edit "$fake/questions" ".questions = [{id: \"q1\"}]"' "$works_on" 'echo 1 >"$fake/needed.rc"; echo needed >"$fake/needed"'; do
+    name="before-remove: finished, and then: $now_there"
+    start
+    run over.sh
+    expect 0 "finished:"
+    [ -f "$inst/.niwa/retired.json" ] || fail "there's no mark"
+    prepare "$now_there"
+    run before-remove.sh
+    counted
+    [ "$rc" = 2 ] || fail "exit $rc, said: $last"
+    [ ! -e "$store" ] || fail "copied notes"
+  done
+
+  # What counts as used.
+  name="over: niwa's own time between two looks doesn't count"
+  said_no
+  rm "$kept_in/missed" "$kept_in/answers/unit"
+  read -r at _ <"$clock"
+  echo "$((at - 20)) 1 yes" >"$clock"
+  run over.sh
+  expect 0 "finished:"
+  name="over: a look with only one second left"
+  start
+  kept_in=$home/.local/state/tsukumogami/over
+  clock=$kept_in/pass
+  mkdir -p "$kept_in/answers" "$kept_in/began" "$kept_in/slow"
+  echo "$(date +%s) 2 yes" >"$clock"
+  : >"$fake/word.hang"
+  run over.sh
+  expect 2 "$unsure reading the records took longer than 1 seconds"
+  [ ! -e "$kept_in/answers/unit" ] && [ ! -e "$kept_in/slow/unit" ] || fail "counts as its turn"
+  name="over: such a session has another turn in the next pass"
+  rm "$fake/word.hang"
+  earlier 60
+  run over.sh
+  expect 0 "finished:"
+  name="over: a look that was killed"
+  start
+  kept_in=$home/.local/state/tsukumogami/over
+  clock=$kept_in/pass
+  : >"$fake/word.hang"
+  (cd "$root" && exec env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" NIWA_VERSION=900.71.0 \
+    "$shell" .niwa/answers/over.sh >"$work/stopped" 2>/dev/null) &
+  pid=$!
+  for n in 1 2 3 4 5 6 7 8 9 10; do
+    [ -e "$kept_in/slow/unit" ] || sleep 0.3
+  done
+  sleep 0.5
+  { kill -9 "$pid" && wait "$pid"; } 2>/dev/null
+  rm -rf "$work/case"/niwa-over.*
+  rm "$fake/word.hang"
+  run over.sh
+  expect 2 "$no_turn"
+  earlier 60
+  run over.sh
+  expect 0 "finished:"
+  # Two passes at once: both write the notes, and neither makes a yes out of a no.
+  name="over: two passes at once"
+  said_no
+  edit "$fake/word" '.decisions = []'
+  rm -rf "$kept_in"
+  echo 1 >"$fake/word.slow"
+  both_at_once() {
+    (cd "$root" && exec env -i PATH="$path" HOME="$home" TMPDIR="$work/case" NIWA_REMOVE_PATH="$inst" NIWA_SESSION_IDS="$W" NIWA_VERSION=900.71.0 \
+      "$shell" .niwa/answers/over.sh >"$work/at-once" 2>&1) &
+    pid=$!
+    run over.sh
+    wait "$pid"
+    pid=$?
+  }
+  for n in 1 2 3; do
+    both_at_once
+    counted
+    [ "$rc$pid" = 22 ] || fail "exit $rc and $pid"
+    read -r since used rest <"$clock"
+    case $since:$used:$rest in ??????????:[0-3]:yes | ??????????:[0-3]:no) ;; *) fail "the note about the pass says $since $used $rest" ;; esac
+    earlier 60
+  done
+  name="over: two passes at once, and half a line in each note"
+  for f in pass answers/unit began/unit missed; do printf '17984' >"$kept_in/$f"; done
+  both_at_once
+  counted
+  [ "$rc$pid" = 22 ] || fail "exit $rc and $pid"
+  for text in "9 missed" "9 all" "9" "" "9 1" "9 x yes" "9 1 maybe" "9 10 yes" "x 1 yes"; do
+    name="over: the note about the pass says '$text'"
+    said_no
+    rm "$kept_in/missed"
+    printf '%s\n' "$text" >"$clock"
+    run over.sh
+    expect 2 "not finished: nobody has recorded its work as finished"
+  done
+
+  # No standstill. Sixty-five sessions are asked about in each pass, always in the same
+  # order. Five of them never answer. By this clock an ordinary look takes half a
+  # second, so six fit into a pass, and one that never answers takes all three.
+  # First nobody knows which are slow, so each of the five can cost the rest of a pass and
+  # one of its own: 60 / 6 + 2 * 5 = 20 passes at most. Then they go behind the others:
+  # 60 / 6 = 10 passes for the sixty, and 5 more.
+  name="over: sixty-five sessions, and five of them never answer"
+  start
+  kept_in=$home/.local/state/tsukumogami/over
+  mkdir "$work/case/clock"
+  echo 1800000000 >"$fake/time"
+  : >"$fake/half"
+  cat >"$work/case/clock/date" <<'EOF'
+#!/bin/sh
+[ "$*" = +%s ] || exec /bin/date "$@"
+read -r t <"$HOME/fake/time"
+echo "$t"
+EOF
+  cat >"$work/case/clock/sleep" <<'EOF'
+#!/bin/sh
+exec /bin/sleep 3
+EOF
+  cat >"$work/case/clock/koto" <<EOF
+#!/bin/sh
+f=\$HOME/fake
+if [ "\$1 \$2" = "decisions list" ]; then
+  read -r t <"\$f/time"
+  if [ -e "\$f/word.hang" ]; then echo \$((t + 3)) >"\$f/time"
+  elif [ -e "\$f/half" ]; then rm "\$f/half"
+  else : >"\$f/half"; echo \$((t + 1)) >"\$f/time"; fi
+fi
+exec $stand/koto "\$@"
+EOF
+  chmod +x "$work/case/clock/"*
+  path=$work/case/clock:$path
+  edit "$fake/word" '.decisions = []'
+  units=
+  i=0
+  while [ "$i" -lt 65 ]; do
+    i=$((i + 1))
+    case $i in 3 | 4 | 20 | 41 | 65) units="$units slow$i" ;; *) units="$units unit$i" ;; esac
+    mkdir -p "$root/${units##* }"
+  done
+  records=$home/.koto/sessions/anchor-$M/ctx/koto/decisions
+  mkdir -p "$records" "$work/case/words"
+  word_about() { echo '{"kind":"judgment","decision":{"subject":{"what":"finished:'"$W"'"}}}' >"$work/case/words/$1"; }
+  # ask_all: one pass over all of them. Counts who had no fresh look, ever or since $since_when.
+  ask_all() {
+    if [ -n "${often-}" ]; then
+      for n_often in unit1 unit2 slow4 slow20 slow65; do word_about "$n_often"; done
+    fi
+    read -r t <"$fake/time"
+    echo $((t + 60)) >"$fake/time"
+    for u in $units; do
+      inst=$root/$u
+      edit "$sess" '.instance_path = $p' --arg p "$inst"
+      # The word about each lies there only while that one is asked about.
+      [ ! -e "$work/case/words/$u" ] || mv "$work/case/words/$u" "$records/000000000009.json"
+      case $u in slow*) : >"$fake/word.hang" ;; *) rm -f "$fake/word.hang" ;; esac
+      run over.sh
+      [ "$rc" = 2 ] || fail "exit $rc"
+      [ ! -e "$records/000000000009.json" ] || mv "$records/000000000009.json" "$work/case/words/$u"
+    done
+  }
+  # turns_until LIMIT KIND: passes until each one of KIND has been looked at since $mark.
+  turns_until() {
+    n=0
+    while :; do
+      n=$((n + 1))
+      ask_all
+      left=0
+      for u in $units; do
+        case $u in $2*) ;; *) continue ;; esac
+        if [ ! -f "$kept_in/answers/$u" ] || [ ! "$kept_in/began/$u" -nt "$mark" ]; then left=$((left + 1)); fi
+      done
+      [ "$left" -gt 0 ] || break
+      [ "$n" -lt "$1" ] || { fail "$left of kind $2 had no look in $n passes"; break; }
+    done
+    passes="${passes-} $n"
+  }
+  mark=$work/case/mark
+  : >"$mark"
+  touch -t 202601010000 "$mark"
+  passes=
+  turns_until 20 ""
+  counted
+  name="over: the five go behind the sixty in the next round"
+  : >"$mark"
+  sleep 1.1
+  turns_until 10 unit
+  counted
+  name="over: and have their turn after them"
+  turns_until 5 slow
+  counted
+  # In the middle of a round, four sessions are called finished, and one that never
+  # answers. An ordinary one of the four goes at once or in the pass after the next.
+  name="over: called finished in the middle of a round of sixty-five"
+  ask_all
+  sleep 1.1
+  # Each unit needs an id of its own for that.
+  for u in unit7 unit30 unit64 slow41; do word_about "$u"; done
+  : >"$mark"
+  sleep 1.1
+  n=0
+  while [ "$n" -lt 3 ]; do
+    n=$((n + 1))
+    ask_all
+    for u in unit7 unit30 unit64; do
+      [ "$kept_in/began/$u" -nt "$mark" ] && : >"$work/case/seen.$u"
+    done
+  done
+  counted
+  for u in unit7 unit30 unit64; do [ -e "$work/case/seen.$u" ] || fail "$u had no look in three passes"; done
+  name="over: and the round goes on, however often they are"
+  : >"$mark"
+  sleep 1.1
+  # Every second pass is a plain one, with six looks: 2 * 60 / 6 = 20 at most.
+  rm -f "$kept_in/answers/"*
+  often=yes
+  turns_until 20 unit
+  often=
+  counted
+  echo "passes ($shell):$passes"
+  path=$stand:$tools
+
   name="over: fifty sessions, and koto hangs"
   start
   : >"$fake/word.hang"

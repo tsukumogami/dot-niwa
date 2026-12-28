@@ -294,7 +294,9 @@ koto's own record of a session is enough for that.
 
 If the keep list has a name that no session on the machine has, the listing
 names it and stops before it opens anything, because it may be a typing mistake.
-Correct the name, or delete the line if the session is gone. For this it reads
+Correct the name, or delete the line if the session is gone. Whoever removes a kept
+session by hand removes the session first, then deletes its line in the same turn,
+and prints a fresh listing after that. For this check the listing reads
 the session names in every workspace that niwa's config file lists, and it stops
 as well if it can't. Removals don't stop for such a name: otherwise one kept
 session that somebody cleaned up by hand would end them all, unnoticed.
@@ -775,9 +777,14 @@ open question does.
 
 `niwa dispatch` waits for the whole pass, so each part has a limit:
 
-- All questions to the over command in one pass share 3 seconds. A session that
-  misses out stays and is looked at in one of the next passes. Until each has
-  had its turn, the others repeat their last answer.
+- The looks of the over command in one pass share 3 seconds, counted by the time
+  the looks themselves take. A session that misses out stays and is looked at in
+  one of the next passes. Until each has had its turn, the others repeat their
+  last answer. One whose look took too long waits until the others have had
+  theirs.
+- A session that has just been recorded as finished goes first, in the next pass
+  or the one after it. After a pass that began with such sessions comes one in
+  the usual order, so they can't hold up the rest.
 - The late check of all sessions together gives up after 14 seconds. One
   session's check, its notes included, gives up after 18, and niwa stops it
   after 20.

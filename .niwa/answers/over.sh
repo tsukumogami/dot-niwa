@@ -103,9 +103,10 @@ inst=${NIWA_REMOVE_PATH-}
 ids=${NIWA_SESSION_IDS-}
 switch=$HOME/.config/tsukumogami/remove-finished-sessions
 state=$HOME/.local/state/tsukumogami/over
-pass_secs=3 # for all the questions of one pass together
+pass_secs=3 # for all the looks of one pass together
 pass_gap=35 # seconds after which a question belongs to a new pass
 answering=
+cut=
 switched=
 auto=
 [ "$mode" != automatic ] || auto=yes
@@ -115,7 +116,7 @@ dog=
 nevers=
 slow= # what to say when the time runs out, if that needs words of its own
 
-# finish STATUS REASON: the one way out. A no is remembered for the next pass;
+# finish STATUS REASON: the one way out. A no is remembered for the next passes;
 # a yes never is. A reason can hold a name that somebody chose, so it's printed as
 # one line, with a question mark for each byte that isn't a plain character. A run
 # that a session on the list of those never searched holds too isn't named.
@@ -137,12 +138,39 @@ finish() {
   esac
   [ -z "$dog" ] || kill "$dog" 2>/dev/null
   [ -z "$tmp" ] || rm -rf "$tmp"
-  if [ -n "$answering" ] && [ "$1" != 0 ]; then
-    { mkdir -p "$state/answers" && printf '%s\n' "$why" >"$state/answers/$unit"; } 2>/dev/null
-  fi
+  [ -z "$answering" ] || had_turn "$1"
   printf '%s\n' "$why"
   exit "$1"
 }
+# note NAME TEXT: writes $state/NAME in one step, for two passes can run at once.
+note() { { printf '%s\n' "$2" >"$state/.$$" && mv -f "$state/.$$" "$state/$1"; } 2>/dev/null; }
+
+# no_turn: this session is looked at in one of the next passes, and before the others
+# if it was called finished.
+no_turn() {
+  note "$turn" ""
+  [ -z "$called" ] || note "called/$unit" ""
+}
+
+# had_turn STATUS: notes how long this session's look took and what came of it. One
+# that was cut short with less than all of a pass's seconds gets another turn.
+had_turn() {
+  took=$(date +%s)
+  case $took in '' | *[!0-9]* | ???????????*) took=$pass_secs ;; *) took=$((took - started)) ;; esac
+  [ "$took" -ge 0 ] && [ "$took" -le "$limit" ] || took=$limit
+  note pass "$since $((pass_secs - limit + took)) $behind"
+  if [ -n "$cut" ] && [ "$limit$took" != "$pass_secs$pass_secs" ]; then
+    rm -f "$state/began/$unit"
+    [ ! -e "$state/.began.$$" ] || mv "$state/.began.$$" "$state/began/$unit"
+    [ "$turn" = later ] || rm -f "$state/slow/$unit"
+    no_turn
+    return
+  fi 2>/dev/null
+  [ -n "$cut" ] || rm -f "$state/slow/$unit"
+  rm -f "$state/.began.$$"
+  [ "$1" = 0 ] || note "answers/$unit" "$why"
+}
+
 unsure() { finish 2 "couldn't check: $1"; }
 unfinished() { finish 2 "not finished: $1"; }
 kept() { finish 2 "kept: $1"; }
@@ -152,6 +180,7 @@ timed_out() {
   trap '' TERM HUP INT
   exec 2>/dev/null
   [ -z "$child" ] || kill -9 "$child" 2>/dev/null
+  cut=yes
   unsure "${slow:-reading the records took longer than $limit seconds}"
 }
 trap timed_out TERM HUP INT
@@ -376,47 +405,6 @@ watch
 if [ "$mode" = store ]; then
   whole_logs
   finish 0 "the store is fine"
-fi
-
-# --- The time one pass may take ---
-
-# niwa asks about its stopped sessions one after the other, and a dispatch
-# waits for all of them. So the questions of one pass share $pass_secs seconds,
-# and a session that comes after that isn't looked at. In the next pass, those
-# that were looked at repeat their answer, which takes no time, until every
-# session has had its turn. Then all of them are looked at afresh.
-if [ "$mode" = over ]; then
-  unit=${inst%/}
-  unit=${unit##*/}
-  case $unit in
-  '' | .* | *[!A-Za-z0-9._+-]*) unsure "the instance has an unexpected name" ;;
-  esac
-  since=
-  missed=
-  [ ! -f "$state/pass" ] || read -r since missed 2>/dev/null <"$state/pass"
-  now=$(date +%s)
-  case $now in *[!0-9]*) unsure "the time can't be read" ;; ??????????) ;; *) unsure "the time can't be read" ;; esac
-  case $since in '' | *[!0-9]* | ???????????*) since=0 ;; esac
-  if [ "$now" -lt "$since" ] || [ $((now - since)) -ge "$pass_gap" ]; then
-    [ "$missed" = missed ] || rm -rf "$state/answers"
-    since=$now
-    # What a run left behind that was killed before it could clean up.
-    find "${tmp%/*}/" -maxdepth 1 -type d -name 'niwa-over.??????' -mmin +60 -exec rm -rf {} + 2>/dev/null
-    { mkdir -p "$state" && echo "$since all" >"$state/pass"; } 2>/dev/null ||
-      unsure "the time a pass takes can't be noted"
-  fi
-  if [ -f "$state/answers/$unit" ]; then
-    why=
-    read -r why 2>/dev/null <"$state/answers/$unit"
-    finish 2 "${why:-"couldn't check: its last answer can't be read"}"
-  fi
-  if [ $((now - since)) -ge "$pass_secs" ]; then
-    echo "$since missed" 2>/dev/null >"$state/pass"
-    unsure "the time for one pass was used up; it's looked at in one of the next"
-  fi
-  answering=yes
-  limit=$((pass_secs - now + since))
-  [ "$limit" = "$pass_secs" ] || watch
 fi
 
 for tool in jq koto; do
@@ -2380,6 +2368,104 @@ show_unread() {
   finish 0 "looked at all its questions"
 }
 [ "$mode" != unread ] || show_unread "$ids"
+
+# --- The time one pass may take ---
+
+# niwa asks about its stopped sessions one after the other, and a dispatch waits for
+# all of them. So the looks of one pass share $pass_secs seconds. Only their own time
+# counts, not what niwa does between them. A session that gets no turn is looked at
+# in one of the next passes. Until every session has had one, those that were looked
+# at repeat their answer, which takes nothing from the others. Then all of them are
+# looked at afresh. One whose look took all the seconds goes behind the others. One that
+# was called finished since its last look goes before them, once for each time. After a
+# pass in which one did, there's a plain one, where nobody does.
+#
+# In $state: pass holds when the pass began, the seconds used so far, and whether the
+# slow ones wait in it. missed and later say that a session got no turn, later for a
+# slow one. answers/ holds what was said, began/ when each look began, and slow/ whose
+# look took all the seconds. called/ holds those called finished that got no turn in
+# this pass, and first/ those of the last one: until they had theirs, the others wait.
+# favoured says that one of them had its turn, and plain that this is a plain pass.
+
+# called_since: the session that started this one recorded it as finished after the
+# last look began. Only a record that names this very session counts, and none that's
+# from the future.
+called_since() {
+  set -- ! -newer "$state/pass"
+  [ ! -f "$state/began/$unit" ] || set -- "$@" -newer "$state/began/$unit"
+  for id in $ids; do
+    case $id in *[!0-9a-f-]*) return 1 ;; esac
+    ! never_named "$id" || return 1
+    word jq -r '.parent_session_id | strings' ".niwa/sessions/$id.json" || return 1
+    case $out in '' | *[!0-9a-f-]*) continue ;; esac
+    ! never_named "$out" || continue
+    run find "$sessions/anchor-$out/ctx/koto/decisions/" -type f "$@" -exec grep -lF "finished:$id" {} +
+    [ ! -s "$tmp/out" ] || return 0
+  done
+  return 1
+}
+
+if [ "$mode" = over ]; then
+  unit=${inst##*/}
+  case $unit in
+  '' | .* | *[!A-Za-z0-9._+-]*) unsure "the instance has an unexpected name" ;;
+  esac
+  since=
+  used=
+  behind=
+  [ ! -f "$state/pass" ] || read -r since used behind 2>/dev/null <"$state/pass"
+  now=$(date +%s)
+  case $now in *[!0-9]*) unsure "the time can't be read" ;; ??????????) ;; *) unsure "the time can't be read" ;; esac
+  case $since in *[!0-9]* | ???????????*) since= ;; esac
+  case $used:$behind in [0-9]:yes | [0-9]:no) ;; *) since= ;; esac
+  if [ -z "$since" ] || [ "$now" -lt "$since" ] || [ $((now - since)) -ge "$pass_gap" ]; then
+    behind=yes
+    if [ -n "$since" ] && [ ! -e "$state/missed" ]; then
+      if [ -e "$state/later" ]; then behind=no; else rm -rf "$state/answers"; fi
+    fi
+    rm -rf "$state/missed" "$state/later" "$state/first" "$state/plain"
+    mv "$state/favoured" "$state/plain" 2>/dev/null || mv "$state/called" "$state/first" 2>/dev/null
+    since=$now
+    used=0
+    # What a run left behind that was killed before it could clean up.
+    find "${tmp%/*}/" -maxdepth 1 -type d -name 'niwa-over.??????' -mmin +60 -exec rm -rf {} + 2>/dev/null
+    { mkdir -p "$state/answers" "$state/began" "$state/slow" "$state/called" "$state/first" && note pass "$since $used $behind"; } 2>/dev/null ||
+      unsure "the time a pass takes can't be noted"
+    find "$state/" -type f -mtime +60 -exec rm -f {} + 2>/dev/null
+  fi
+  called=
+  if [ ! -e "$state/slow/$unit" ] && called_since; then
+    if [ -e "$state/plain" ]; then note "called/$unit" ""; else called=yes; fi
+  fi
+  rm -f "$state/first/$unit"
+  if [ -f "$state/answers/$unit" ] && [ -z "$called" ]; then
+    why=
+    read -r why 2>/dev/null <"$state/answers/$unit"
+    finish 2 "${why:-"couldn't check: its last answer can't be read"}"
+  fi
+  turn=missed
+  [ ! -e "$state/slow/$unit" ] || turn=later
+  wait=
+  if [ -z "$called" ]; then
+    [ "$turn$behind" != lateryes ] || wait=yes
+    for f in "$state/first/"*; do [ ! -e "$f" ] || wait=yes; done
+  fi
+  if [ "$used" -ge "$pass_secs" ] || [ -n "$wait" ]; then
+    no_turn
+    unsure "the time for one pass was used up; it's looked at in one of the next"
+  fi
+  # Until the look ends, it counts as a slow one that used all the seconds. So one
+  # that's killed takes the turn of the others in this pass only.
+  limit=$((pass_secs - used))
+  rm -f "$state/answers/$unit" "$state/called/$unit"
+  [ -z "$called" ] || note favoured ""
+  mv -f "$state/began/$unit" "$state/.began.$$" 2>/dev/null
+  { note "began/$unit" "$now" && note "slow/$unit" "" && note pass "$since $pass_secs $behind"; } || unsure "the time a pass takes can't be noted"
+  started=$(date +%s)
+  case $started in *[!0-9]*) unsure "the time can't be read" ;; ??????????) ;; *) unsure "the time can't be read" ;; esac
+  answering=yes
+  watch
+fi
 
 how=
 seen=
