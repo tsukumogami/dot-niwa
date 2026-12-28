@@ -87,8 +87,9 @@ for tool in jq koto; do command -v "$tool" >/dev/null 2>&1 || stop "$tool isn't 
 nevers=$HOME/.config/tsukumogami/sessions-never-searched
 shown=
 if [ -f "$nevers" ] && [ -r "$nevers" ]; then
-  grep -Eqv '^[[:space:]]*(#.*)?$' "$nevers" 2>/dev/null
-  [ $? != 1 ] || shown=yes
+  # grep may say that it can't read all of it, and still end with 1.
+  grep_said=$(grep -Eqv '^[[:space:]]*(#.*)?$' "$nevers" 2>&1)
+  [ $? != 1 ] || [ -n "$grep_said" ] || shown=yes
 fi
 said=$(mktemp "${TMPDIR:-/tmp}/finished.XXXXXX" 2>/dev/null) && [ -n "$said" ] || stop "no temporary file could be made"
 trap koto_said EXIT
@@ -117,8 +118,8 @@ half="a koto log that this needs ends in half a line or can't be read, so koto i
 ask_koto() {
   koto "$@" 2>&3
   koto_rc=$?
-  grep -E 'truncated final line|failed to parse last event line' "$said" >/dev/null 2>&1
-  [ $? = 1 ] || return 9
+  grep_said=$(grep -E 'truncated final line|failed to parse last event line' "$said" 2>&1 >/dev/null)
+  [ $? = 1 ] && [ -z "$grep_said" ] || return 9
   return "$koto_rc"
 }
 # refused REASON: koto didn't do it. Half a line in a log is a reason of its own.
@@ -161,7 +162,10 @@ dispatcher=$(printf '%s' "$origin" | jq -r '.origin | select(.state == "dispatch
 
 # recorded: the ids of the words in effect, in $words; the one that counts,
 # "finished", "keep" or nothing, in $counts; and in $whole whether koto could
-# read every record. It lists a damaged one as "unreadable".
+# read every record. It lists a damaged one as "unreadable". Fails too if there's a
+# word that counts and no id, or an id and none that counts: then one of them got lost.
+# In $words each "finished" comes before the first "keep", whatever koto's order is. They're
+# taken back in this order, and if that stops halfway, no "finished" is left without its "keep".
 recorded() {
   words=
   counts=
@@ -179,28 +183,37 @@ recorded() {
     | (map(select(.keep)) | max_by(.t)) as $k | (map(select(.keep | not)) | max_by(.t)) as $f
     | "whole=\($whole)",
       "counts=" + (if $k != null and ($f == null or $k.t >= $f.t) then "keep" elif $f != null then "finished" else "" end),
-      "words=" + (map(.id) | if any(.[]; test("^[A-Za-z0-9-]+\\z") | not) then error("odd") else join(" ") end),
+      "words=" + (sort_by(.keep) | map(.id) | if any(.[]; test("^[A-Za-z0-9-]+\\z") | not) then error("odd") else join(" ") end),
       "end"' 2>&3) || return 1
   whole=$(printf '%s\n' "$list" | sed -n 's/^whole=//p')
   counts=$(printf '%s\n' "$list" | sed -n 's/^counts=//p')
   words=$(printf '%s\n' "$list" | sed -n 's/^words=//p')
-  [ "$(printf '%s\n' "$list" | tail -n 1)" = end ] && [ -n "$whole" ]
+  [ "$(printf '%s\n' "$list" | tail -n 1)" = end ] && [ -n "$whole" ] && [ "${counts:+x}" = "${words:+x}" ]
 }
 
 # show_answers: what the session asked and what the owner answered, from the lines
 # of JSON in $answers. All of it is somebody's text, so it's printed as data: each
 # line is marked, and characters that a terminal would act on are printed as their
-# numbers. It's shown in full, because whoever confirms has to have seen all of it.
+# numbers. It's shown in full, because whoever confirms has to have seen all of it: a dot
+# at the end says that nothing is missing, and that these are the answers of $open.
 show_answers() {
-  printf '%s\n' "$answers" | jq -r '
+  # shellcheck disable=SC2016
+  printf '%s\n' "$answers" | jq -rs --arg ids "$open" '
     def hex: if . < 16 then "0123456789ABCDEF"[.:. + 1] else (. / 16 | floor | hex) + (. % 16 | hex) end;
     def lines: gsub("\r\n?"; "\n") | gsub("\n{2,}"; "\n") | split("\n")
       | map(gsub("\t"; " ") | gsub("(?<c>[\\p{C}\\p{Zl}\\p{Zp}])"; "<U+\(.c | explode[0] | hex)>"));
     def shown: map(strings | select(. != "")) | if . == [] then "    (no text)" else .[] | lines[] | "    | " + . end;
-    "", "The owner'"'"'s answer \(.session_id)/\(.id), which counts as unread.",
-    "  The question:", (.question | shown),
-    "  The answer:", ([.option, .meaning, .text] | shown)' 2>&3
+    (.[] | "", "The owner'"'"'s answer \(.session_id)/\(.id), which counts as unread.",
+      "  The question:", (.question | shown),
+      "  The answer:", ([.option, .meaning, .text] | shown)),
+    if (map("\(.session_id)/\(.id)") | sort | join(",")) == $ids then "." else error("odd") end' 2>&3
 }
+
+# without_dot TEXT: TEXT without its last line, which has to be a dot. A text that was cut
+# off has none, and in the owner's words every line is marked.
+nl='
+'
+without_dot() { case $1 in .) ;; *"$nl.") printf '%s\n' "${1%"$nl."}" ;; *) return 1 ;; esac; }
 
 # is_time TIME: it's a UTC time as this script prints it, and it isn't in the future.
 is_time() {
@@ -229,12 +242,13 @@ ask_first() {
     return 0
   fi
   if [ -n "$answers" ]; then
-    show=$(show_answers) || stop "the owner's answers can't be shown, so nothing is recorded"
     # In the commands below there are only ids and names of koto sessions.
     open=$(printf '%s\n' "$answers" | jq -rs 'map("\(.session_id)/\(.id)" | if test("^[A-Za-z0-9-]{1,80}/[0-9]{12}\\z") then . else error("odd") end) | sort | join(",")' 2>&3) &&
-      marks=$(printf '%s\n' "$answers" | jq -r --arg d "$dispatcher" 'select(.mark) | "\(.session):\(.id)"
-        | if test("^[A-Za-z0-9_-][A-Za-z0-9._-]*:[0-9]{12}\\z") and ($d | test("^anchor-[A-Za-z0-9-]+\\z")) then "  shirabe question seen \(.) --in \($d)" else error("odd") end' 2>&3) ||
+      marks=$(printf '%s\n' "$answers" | jq -rs --arg d "$dispatcher" '(.[] | select(.mark) | "\(.session):\(.id)"
+        | if test("^[A-Za-z0-9_-][A-Za-z0-9._-]*:[0-9]{12}\\z") and ($d | test("^anchor-[A-Za-z0-9-]+\\z")) then "  shirabe question seen \(.) --in \($d)" else error("odd") end), "."' 2>&3) &&
+      marks=$(without_dot "$marks") ||
       stop "the ids of the owner's answers can't be read, so nothing is recorded and no command is printed"
+    show=$(show_answers) && show=$(without_dot "$show") || stop "the owner's answers can't be shown, so nothing is recorded"
   else
     show=
     open=
@@ -262,23 +276,39 @@ ask_first() {
     evidence=$(printf '%s' "$open" | tr ',' ' ')
     return 0
   fi
-  [ -z "$show" ] || printf '%s\n' "$show"
+  # Whoever runs the command has to have seen all that comes before it.
+  unseen="what has to be read first can't be printed, so nothing is recorded and the command to confirm isn't printed"
+  [ -z "$show" ] || printf '%s\n' "$show" || stop "$unseen"
   if [ -n "$marks" ]; then
-    printf '\nThese record in koto that an answer was seen. Run them one at a time, with no other koto\ncommand of that session running, and not on a run that was worked on from another machine:\n%s\n' "$marks"
+    printf '\nThese record in koto that an answer was seen. Run them one at a time, with no other koto\ncommand of that session running, and not on a run that was worked on from another machine:\n%s\n' "$marks" || stop "$unseen"
   fi
   # over.sh needs this file only for a session that asked something.
-  names=
+  unusable="  that file isn't there or can't be used, so this can't be shown"
+  names=$unusable
   ask=
   list=$HOME/.config/tsukumogami/runs-continued-elsewhere
   if [ -f "$list" ] && [ ! -L "$list" ] && [ -r "$list" ]; then
-    grep -Eqv '^(#.*|[A-Za-z0-9_-][A-Za-z0-9._-]*)?$' "$list" 2>/dev/null
-    [ $? = 1 ] && names=$(sed -n 's/^\([A-Za-z0-9_-][A-Za-z0-9._-]*\)$/  \1/p' "$list" 2>/dev/null; echo "  .") || names=
+    # All of it or nothing: the dot stands in a line of its own only if cat read the file
+    # to its end, and if that's a line end. The lines are judged as over.sh judges them.
+    { text=$(cat "$list" && echo .); } 2>/dev/null
+    case $text in . | *"$nl.") names= ;; *) text=. ;; esac
+    while [ "$text" != . ]; do
+      line=${text%%"$nl"*}
+      text=${text#*"$nl"}
+      case $line in
+      '' | '#'*) ;;
+      [!A-Za-z0-9_-]* | *[!A-Za-z0-9._-]*)
+        names=$unusable
+        break
+        ;;
+      *) names="$names${names:+$nl}  $line" ;;
+      esac
+    done
   fi
   case $names in
-  '') names="  that file isn't there or can't be used, so this can't be shown" ;;
-  "  .") names="  none listed" ;;
+  "$unusable") ;;
+  '') names="  none listed" ;;
   *)
-    names=${names%?  .}
     # One of them may be a run of a session that's never searched.
     [ -n "$shown" ] || ask="If the session made any other koto run, or one that isn't here any more, or if the session that
 started it did, ask this machine's director whether that run is listed, before you confirm.
@@ -288,10 +318,10 @@ started it did, ask this machine's director whether that run is listed, before y
   it or by the session that started it, and those in which koto notes a question of it"
     ;;
   esac
-  printf '\nRuns that were continued on another machine, from ~/.config/tsukumogami/runs-continued-elsewhere:\n%s\n' "$names"
-  printf '\nNothing is recorded yet. With the command below,\nthe manager confirms that the session'"'"'s run stayed on this machine.\n'
-  printf 'The manager confirms too that none of its runs outside its folders has an open question\nto the owner or an unread answer.\n'
-  [ -z "$ask" ] || printf '%s' "$ask"
+  printf '\nRuns that were continued on another machine, from ~/.config/tsukumogami/runs-continued-elsewhere:\n%s\n' "$names" &&
+    printf '\nNothing is recorded yet. With the command below,\nthe manager confirms that the session'"'"'s run stayed on this machine.\n' &&
+    printf 'The manager confirms too that none of its runs outside its folders has an open question\nto the owner or an unread answer.\n' &&
+    { [ -z "$ask" ] || printf '%s' "$ask"; } || stop "$unseen"
   [ -n "$open" ] && what="If both are so, and you've read what's above" || what="If both are so"
   printf '%s, run it as it stands here. Otherwise the session stays:\n  sh %s --as-of %s %s--no-unread-answers-outside --stayed-on-this-machine %s\n' "$what" "$self" "$began" "${open:+--read $open }" "$id"
   [ -z "$given" ] || stop "nothing is recorded, because the command doesn't have the ids of the answers above, the time of the first step, or both confirmations"
@@ -351,12 +381,18 @@ if [ -z "$words" ]; then
   stop "nothing is recorded for $who"
 fi
 had=$counts
-[ "$had" = keep ] && reason="it needn't stay any more" || reason="not finished after all"
+still=
+if [ "$had" = keep ]; then
+  reason="it needn't stay any more"
+  still=", so the word \"keep\" still holds"
+else
+  reason="not finished after all"
+fi
 for d in $words; do
   ask_koto decisions reverse "$dispatcher" "$d" --in "$dispatcher" --reason "$reason" >/dev/null
   koto_status=$?
   [ "$koto_status" != 9 ] || stop "it can't be told whether koto took it back. Ask your director to put $listed on this machine's keep list: $half"
-  [ "$koto_status" = 0 ] || stop "koto didn't take it back"
+  [ "$koto_status" = 0 ] || stop "koto didn't take it back$still"
 done
 # What counts is what koto shows now.
 recorded || {

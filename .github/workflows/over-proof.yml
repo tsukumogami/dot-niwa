@@ -5,24 +5,27 @@ name: Removal scripts on macOS
 
 on:
   push:
-    branches: [proof/over-macos]
+    branches: [proof/over-macos, proof/over-macos-2]
 
 permissions:
   contents: read
 
 jobs:
-  # One part for each shell. The job over compares them.
+  # The first half of the cases under each shell, then the second half under each. The
+  # job over compares them.
   over-part:
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest]
-        part: [1, 2]
+        part: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     outputs:
       macos-latest-1: ${{ steps.cases.outputs.macos-latest-1 }}
       macos-latest-2: ${{ steps.cases.outputs.macos-latest-2 }}
+      macos-latest-3: ${{ steps.cases.outputs.macos-latest-3 }}
+      macos-latest-4: ${{ steps.cases.outputs.macos-latest-4 }}
     steps:
       - uses: actions/checkout@v4
       - name: Show tool versions
@@ -39,8 +42,8 @@ jobs:
           /bin/bash tests/over.test.sh tests/over-proof part ${{ matrix.part }} | tee "$RUNNER_TEMP/said"
           echo "${{ matrix.os }}-${{ matrix.part }}=$(tail -n 1 "$RUNNER_TEMP/said")" >>"$GITHUB_OUTPUT"
 
-  # Passes only if every part of over-part passed and both ran the same cases. A part
-  # that was cancelled or skipped counts as failed.
+  # Passes only if every part of over-part passed and both shells ran the same cases in
+  # each half. A part that was cancelled or skipped counts as failed.
   over:
     needs: over-part
     if: always()
@@ -53,8 +56,10 @@ jobs:
           [ "$RESULT" = success ]
         env:
           RESULT: ${{ needs.over-part.result }}
-      - name: Both parts ran the same cases
-        run: bash tests/over-parts.sh "$MACOS_1" "$MACOS_2"
+      - name: Both shells ran the same cases
+        run: bash tests/over-parts.sh "$MACOS_1" "$MACOS_2" "$MACOS_3" "$MACOS_4"
         env:
           MACOS_1: ${{ needs.over-part.outputs.macos-latest-1 }}
           MACOS_2: ${{ needs.over-part.outputs.macos-latest-2 }}
+          MACOS_3: ${{ needs.over-part.outputs.macos-latest-3 }}
+          MACOS_4: ${{ needs.over-part.outputs.macos-latest-4 }}
