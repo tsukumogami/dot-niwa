@@ -5374,10 +5374,11 @@ EOF
   for list in remove-finished-sessions sessions-never-searched runs-continued-elsewhere messages; do
     before_it=
     case $list in
-    remove*) change_it=$keep_line ;;
-    sessions*) change_it=$never_line ;;
-    runs*) change_it='echo x >>"$HOME/.config/tsukumogami/runs-continued-elsewhere"' before_it=': >"$config/runs-continued-elsewhere"' ;;
-    messages) change_it='echo "{}" >>"$HOME/.claude/projects/p/'"$W"'.jsonl"' ;;
+    remove*) change_it=$keep_line list_said=$switch_changed ;;
+    # Only a remark: a session on that list has another note about its messages too.
+    sessions*) change_it='echo "# a remark" >>"$HOME/.config/tsukumogami/sessions-never-searched"' list_said=$list_changed ;;
+    runs*) list_said=$away_changed change_it='echo x >>"$HOME/.config/tsukumogami/runs-continued-elsewhere"' before_it=': >"$config/runs-continued-elsewhere"' ;;
+    messages) change_it='echo "{}" >>"$HOME/.claude/projects/p/'"$W"'.jsonl"' list_said=$message_came ;;
     esac
     # And one of the two notes can't be read again, or not all of it.
     for note in before after; do
@@ -5386,13 +5387,15 @@ EOF
       done
     done
     for when in copy question; do
-      during "$when" "none, and $list changes" 2 "" "$change_it" "" "$before_it"
-      for n in 1 2; do
-        # The second one only comes when nothing changed before it.
-        [ "$when$n" = copy1 ] || [ "$when$n" = question2 ] || continue
-        during "$when" "whether $list changed, comparison $n (nothing)" 2 "" "$change_it" "also cmp '*.$list' '$(nth_call "$n" nothing)'" "$before_it"
-      done
+      during "$when" "none, and $list changes" 2 "$list_said" "$change_it" "" "$before_it"
     done
+    # The second comparison would find the same change, but the first one stops it before
+    # koto is asked once more.
+    during copy "whether $list changed, comparison 1 (nothing), and koto isn't asked once more" 2 "$list_said" "$change_it" \
+      "also cmp '*.$list' '$(nth_call 1 nothing)'; also sh '*over.sh?runs*' ': >\"\$HOME/asked-again\"'" "$before_it"
+    [ ! -e "$home/asked-again" ] || fail "koto was asked once more"
+    # The second one only comes when nothing changed before it.
+    during question "whether $list changed, comparison 2 (nothing)" 2 "$list_said" "$change_it" "also cmp '*.$list' '$(nth_call 2 nothing)'" "$before_it"
   done
   # Nothing is noted about the messages of a unit without sessions, or of one that's never
   # searched. Two such notes are the same. over.sh keeps both, so here it's a stand-in.
