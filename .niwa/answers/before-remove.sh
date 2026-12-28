@@ -259,6 +259,15 @@ longer() {
 
 config=$HOME/.config/tsukumogami
 sessions=${KOTO_HOME:-$HOME/.koto}/sessions
+# told COMMAND...: what it says, and then a dot, both written by this shell. A program may
+# end well although a full disk swallowed its words, and the shell doesn't.
+told() { told=$("$@" && echo .) && [ "$told" != . ] && printf '%s\n' "$told"; }
+# short_id ID: its first eight characters, which name its job folder, in $short. The shell
+# cuts them off itself, so nothing that an earlier write left over gets in between.
+short_id() {
+  short=${1%"${1#????????}"}
+  [ "${#short}" = 8 ]
+}
 # noted WHEN: what counts, as it is now, in files that begin with $late/.$$.WHEN. Fails
 # if something can't be read. Of koto's records only the names: koto never changes one.
 noted() {
@@ -267,7 +276,7 @@ noted() {
     if [ ! -e "$config/$f" ] && [ ! -L "$config/$f" ]; then
       echo "not there"
     else
-      ls -nd "$config/$f" && cat "$config/$f" || return 1
+      told ls -nd "$config/$f" && { [ ! -s "$config/$f" ] || told cat "$config/$f"; } || return 1
     fi >"$to.$f" || return 1
   done
   for id in ${NIWA_SESSION_IDS-}; do
@@ -275,27 +284,37 @@ noted() {
     # look then keeps it. The next line is a second safeguard that no test covers: the
     # loop above has just written that file.
     [ -r "$to.sessions-never-searched" ] || return 1
-    ! sed 's/#.*//' "$to.sessions-never-searched" | grep -qF -e "$id" -e "not there" || continue
-    ls -nd "$HOME"/.claude/projects/*/"$id.jsonl" &&
-      jq -c '.inFlight.queued' "$HOME/.claude/jobs/$(printf '%.8s' "$id")/state.json" || return 1
+    # Any word of sed's or grep's beside the number means that it can't be read whole,
+    # and a sed that failed without a word gets one here.
+    named=$({ { sed 's/#.*//' "$to.sessions-never-searched" || echo "sed failed" >&2; } | grep -cF -e "$id" -e "not there"; } 2>&1)
+    case $named in
+    0) ;;
+    '' | *[!0-9]*) return 1 ;;
+    *) continue ;;
+    esac
+    short_id "$id" && told ls -nd "$HOME"/.claude/projects/*/"$id.jsonl" &&
+      told jq -c '.inFlight.queued' "$HOME/.claude/jobs/$short/state.json" || return 1
   done >"$to.messages" || return 1
   printf '%s\n' "$sessions"/*/ctx/koto/aimed/*/* "$sessions"/*/ctx/koto/decisions/* >"$to.records"
 }
 # same WHAT: it's as it was, and both notes about it can be read.
 same() {
-  was=$(cat "$late/.$$.before.$1" && echo x) && is=$(cat "$late/.$$.after.$1" && echo x) && [ "$was" = "$is" ]
-} 2>/dev/null
+  { cmp -s "$late/.$$.before.$1" "$late/.$$.after.$1" && a=$(cat "$late/.$$.before.$1" && echo .) && b=$(cat "$late/.$$.after.$1" && echo .) && [ "$a" = "$b" ]; } 2>/dev/null
+}
 # about_others: if something changed in koto's records, it's only new ones, none of them
 # aimed at another record, and none that names the unit, one of its sessions or one of
 # its koto runs, or can't be read. Otherwise the unit stays, and the next pass looks again.
 # A short name may be part of another word, and then it stays too. The last look left the
 # names in $late/.$$.names, and those of the runs also in $late/.$$.names.runs, which the
 # last question reads. The number that koto gives a run it moves aside is taken off here as
-# over.sh takes it off.
+# over.sh takes it off. Ends with 2 if it can't be told what changed: awk may end well
+# although a full disk swallowed its answer, so the last line has to be a dot, which is no
+# record's line.
 about_others() {
-  awk 'NR == FNR { was[$0]; next } $0 in was { delete was[$0]; next } { print "> " $0 } END { for (n in was) print "< " n }' \
-    "$late/.$$.before.records" "$late/.$$.after.records" >"$late/.$$.changes" 2>/dev/null || return 1
-  while IFS= read -r line; do
+  awk 'NR == FNR { was[$0]; next } $0 in was { delete was[$0]; next } { print "> " $0 } END { for (n in was) print "< " n; print "." }' \
+    "$late/.$$.before.records" "$late/.$$.after.records" >"$late/.$$.changes" 2>/dev/null || return 2
+  line=
+  while IFS= read -r line && [ "$line" != . ]; do
     case $line in
     "<"*'/*') continue ;; # there was none
     "> "*/ctx/koto/decisions/*) line=${line#"> "} ;;
@@ -308,6 +327,7 @@ about_others() {
       and ((tojson + "\n" + $run | . + "\n" + gsub("(_r[0-9]+|~[0-9]+)+(?![A-Za-z0-9_-])"; "")) as $t | all(($its | splits(" +")), ($names | splits("\n"));
         . == "" or . == "." or (. as $n | $t | contains($n) | not)))' "$line" || return 1
   done <"$late/.$$.changes" >/dev/null 2>&1
+  [ "$line" = . ] || return 2
 }
 # changed WHAT: this pass doesn't remove it. The next one looks again.
 changed() {
@@ -326,7 +346,12 @@ still_so() {
   same sessions-never-searched || changed "kept: the list of sessions never searched changed"
   same runs-continued-elsewhere || changed "kept: the list of runs continued elsewhere changed"
   same messages || changed "not finished: a message or a turn came in"
-  about_others || changed "kept: a record that may be about it was added or removed in koto"
+  about_others
+  case $? in
+  0) ;;
+  2) changed "$unread" ;;
+  *) changed "kept: a record that may be about it was added or removed in koto" ;;
+  esac
 }
 # Names from another look don't count.
 { noted before && echo >"$late/.$$.names" && echo >"$late/.$$.names.runs"; } 2>/dev/null
@@ -477,11 +502,11 @@ copy_files() {
   fi
 
   # How many lines of each look like a sign-in. /dev/null makes grep name the
-  # file when it's only one.
-  grep -Eic -e 'gh[pousr]_[a-z0-9]{20}|github_pat_|sk-ant-|AKIA[A-Z0-9]{12}|PRIVATE KEY-----' \
+  # file when it's only one. Any word of its own means that one can't be read whole.
+  unread_note=$(grep -Eic -e 'gh[pousr]_[a-z0-9]{20}|github_pat_|sk-ant-|AKIA[A-Z0-9]{12}|PRIVATE KEY-----' \
     -e '(secret|token|password|access_key|api_key)[a-z_]*["'\'']?[[:blank:]]*[=:]["'\''[:blank:]]*[a-z0-9+/_-]{16}' \
-    -e 'bearer[[:blank:]]+[a-z0-9._~+/=-]{16}' "$@" /dev/null 2>/dev/null >"$part/.sizes"
-  case $? in 0 | 1) ;; *) failed "a file can't be read" ;; esac
+    -e 'bearer[[:blank:]]+[a-z0-9._~+/=-]{16}' "$@" /dev/null 2>&1 >"$part/.sizes")
+  case $?:$unread_note in 0: | 1:) ;; *) failed "a file can't be read" ;; esac
   {
     for f in "$@"; do
       shift
@@ -585,7 +610,7 @@ held() {
 
 for id in ${NIWA_SESSION_IDS-}; do
   before=$files
-  short=$(printf '%.8s' "$id")
+  short_id "$id" || failed "its id is too short to name its job folder"
   job=$HOME/.claude/jobs/$short
   if [ ! -e "$job" ] && [ ! -L "$job" ]; then continue; fi
   [ -d "$job" ] && [ ! -L "$job" ] || failed "the job folder isn't a folder"

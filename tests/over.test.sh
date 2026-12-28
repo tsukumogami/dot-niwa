@@ -59,7 +59,7 @@ O=anchor-$W # the worker's own koto run
 
 tools=$work/tools
 mkdir -p "$tools"
-for t in awk basename cat chmod cp cut date diff dirname env find git grep head jq ln ls mkdir mktemp mv rm rmdir sed sh sleep sort stat tail touch tr uname uniq wc; do
+for t in awk basename cat chmod cmp cp cut date diff dirname env find git grep head jq ln ls mkdir mktemp mv rm rmdir sed sh sleep sort stat tail touch tr uname uniq wc; do
   p=$(command -v "$t") || {
     echo "FAIL: this test needs $t"
     exit 1
@@ -1903,8 +1903,7 @@ $oldest"'
       mode_case "$m" "a copy's file that isn't whole: '$bad'" 2 "$unsure can't read " 'one_run word; copy a q1; copy b q2; printf %s "$bad" >"$from"; copy c q3'
       case $last in *"/b/ctx/koto/imported-from") ;; *) fail "doesn't name the file: $last" ;; esac
     done
-    # A copy that kept the name took the run's place, so koto's list has it no
-    # more here. The folder it came from is in the copy's log.
+    # The folder that a copy came from is in its log.
     mode_case "$m" "a copy with the same name, from its instance" 2 "$copied" 'one_run word; copy q1 q1 "$inst"'
     mode_case "$m" "a copy with the same name, from a folder in its instance" 2 "$copied" 'one_run word; copy q1 q1 "$inst/public/alpha"'
     mode_case "$m" "a copy with the same name, from a folder in it that's gone" 2 "$copied" 'one_run word; copy q1 q1 "$inst/gone/sub"'
@@ -4556,10 +4555,10 @@ b.md"
       runlog run_b x "done" "{}"
       echo '{"type": "session_imported", "payload": {"from_workspace": "/elsewhere"}}' >>"$log"
       handed_over anchor-x run_a run_b
-      when grep "*session_imported*run_a.state.jsonl" "\$real \"\$@\"; s=\$?; $work/spoil shut $f; echo warning: made up >&2; exit \$s"
+      when grep "*session_imported*run_a.state.jsonl*" "\$real \"\$@\"; s=\$?; $work/spoil shut $f; echo warning: made up >&2; exit \$s"
       run over.sh runs
       handed=
-      expect 2 "$folder_full"
+      if [ "$f" = err ]; then expect 2 "$folder_full"; else expect 2 "$unsure the log of this session's koto run run_a can't be read"; fi
     done
   fi
   if [ "$(id -u)" != 0 ]; then
@@ -4593,7 +4592,7 @@ b.md"
     done
   done
   for t in jq grep tail needed; do
-    name="runs: a harmless warning of $t's"
+    name="runs: a warning of $t's"
     start
     edit "$fake/runs" '.sessions += [{id: "run_a"}]'
     runlog run_a x "done" "{}"
@@ -4604,7 +4603,1200 @@ b.md"
     esac
     run over.sh runs
     handed=
-    expect 0 "no koto run needs it"
+    case $t in
+    grep) expect 2 "$unsure the log of this session's koto run anchor-x can't be read" ;;
+    *) expect 0 "no koto run needs it" ;;
+    esac
+  done
+  # A program whose words a full disk swallowed, although it ends well. Only what goes
+  # straight into a file is lost: what this shell takes from a pipe is still there.
+  # also PROGRAM PATTERN CODE: like when, and the stand-ins that are there stay. One that
+  # the shell can't read would keep every session.
+  also() {
+    [ "$path" = "$work/min" ] || without "$1"
+    printf '#!/bin/sh\nreal=%s\ncase "$*" in %s) %s ;; esac\nexec $real "$@"\n' "$tools/$1" "$2" "$3" | standin "$work/min/$1"
+    sh -n "$work/min/$1"
+  }
+  gone_words='[ ! -f /dev/stdout ] || exit 0'
+  # only FILTER: what FILTER leaves of it reaches the file.
+  only() { echo "[ ! -f /dev/stdout ] || { \$real \"\$@\" | $tools/$1; exit 0; }"; }
+  no_script="$unsure the session's transcript can't be read"
+  honest_only=$("$work/lies" -c 'printf "truncated final line"' 2>/dev/null)
+  for m in over late last; do
+    mode_case "$m" "lost words: none, and all of these programs are stand-ins" 0 "finished:" \
+      "$child$ran"'log_of other; for t in tail wc grep find jq; do also "$t" "*" "[ -f /dev/stdout ] || :"; done'
+    mode_case "$m" "lost words: grep finds a question" 2 "$not a question" 'asks other; also grep "-lF*" "$(only "grep -v /other/")"'
+    mode_case "$m" "lost words: grep finds a question cut off" 2 "$unsure" 'cut_short; also grep "-LE*" "$(only "grep -v /other/")"'
+    mode_case "$m" "lost words: the last line of the transcript" 2 "$no_script" \
+      'line assistant 2026-01-02T11:30:00.000Z "{isApiErrorMessage: true, error: \"rate_limit\", message: {stop_reason: \"stop_sequence\"}}" >>"$script"; also tail "-c?1048576?*" "$(only "grep -v rate_limit")"'
+    mode_case "$m" "lost words: a session that it started, cut in its instance's name" 2 "$unsure it isn't known what became of a session that it started" \
+      "$child$ran"'mkdir "$root/other"; also jq "*parent_session.id*" "[ ! -f /dev/stdout ] || { all=\$(\$real \"\$@\"); printf %s \"\${all%??}\"; exit 0; }"'
+    mode_case "$m" "lost words: all of koto's logs" 2 "$some_log" 'cut_log somebody; also find "*-size?+0?-print" "$gone_words"; also tail "-q?-c?1?*" "$gone_words"'
+    unasked
+    mode_case "$m" "lost words: all but one of koto's logs" 2 "$some_log" \
+      'cut_log somebody; also find "*-size?+0?-print" "$(only "head -n 1")"; also tail "-q?-c?1?*" "[ ! -f /dev/stdout ] || { echo; exit 0; }"'
+    unasked
+    mode_case "$m" "lost words: how many logs there are" 2 "$some_log" 'log_of other; also find "*-size?+0?-print" "$(only "head -n 1")"'
+    unasked
+    mode_case "$m" "lost words: a link among its helpers' files" 2 "$unsure the session's transcripts can't be searched" \
+      'removed r9; edit "$copies" ".accepted = []"; word_says; helper; ln -s "$home/x" "${helper%/*}/b.jsonl"; also find "*!?-type?f*" "$gone_words"'
+    # The last of two results of its run names something that's still to be done.
+    owing='auto; { cat "$log"; jq -c "select(.type == \"transitioned\") | .payload.from = .payload.to" "$log" | tail -n 1; } >"$work/log"
+      jq -nc "{type: \"request_store.result\", payload: {result: {payload: {pr: \"https://github.com/example/alpha/pull/5\", todo: \"x\"}}}}" >>"$work/log"; cat "$work/log" >"$log"'
+    mode_case "$m" "lost words: the last result of its koto run" 2 "$unsure the log of this session's koto run r1 can't be read" \
+      "$owing; "'also grep "*request_store*" "$(only "head -n 3")"'
+    mode_case "$m" "lost words: the second branch of an earlier run" 2 "$unsure the log of this session's koto run" \
+      'auto; on_branch r1 later; first done_blocked "{}" later; on_branch r2 work; also grep "*variable_captured*r2.state.jsonl*" "$(only "head -n 1")"'
+    # A grep that couldn't read one of its two files, said so, and answers for the other. The
+    # second one got as far as the first line.
+    for upto in 0 1; do
+      mode_case "$m" "lost words: grep can't read one of its files, and ends well after $upto lines of it" 2 "$unsure the log of this session's koto run r2 can't be read" \
+        'auto; on_branch r1 later; first done_blocked "{}" later; on_branch r2 work
+          also grep "*variable_captured*r2.state.jsonl*" "echo \"grep: \$3: Input/output error\" >&2; \$real \"\$1\" \"\$2\" \"\$3\" | $tools/head -n $upto; \$real \"\$1\" \"\$2\" \"\$4\"; exit 0"'
+    done
+    # A shell with something left over from an earlier write. Only bash can be given one.
+    if [ -z "$honest_only" ]; then
+      echo 'printf() { case "$1:$2" in %.8s:4*) builtin printf "x%.8s" "$2" ;; *) builtin printf "$@" ;; esac; }' >"$work/lie"
+      honest=$shell
+      shell=$work/lies
+      mode_case "$m" "lost words: the job folder of a session that it started" 2 "$unsure it isn't known what became of a session that it started" \
+        "$child$ran"'mkdir "$home/.claude/jobs/44444444"'
+      shell=$honest
+    fi
+  done
+  mode_case last "lost words: how long its other transcript is" 2 "$no_script" \
+    'mkdir "$home/.claude/projects/q"; cp "$script" "$home/.claude/projects/q/$W.jsonl"; touch -t 202001010000 "$home/.claude/projects/q/$W.jsonl"
+      its_koto "decisions open" "echo \"{}\" >>$home/.claude/projects/q/$W.jsonl"; also wc "-c?$home/.claude/projects/*" "$(only "head -n 1")"'
+  # A mv that ends well and moves nothing, where a file of that name is there already: the
+  # list of the session, run or repository before.
+  # lies NAME: the stand-in for it, for the file $tmp/NAME.
+  lies() { also mv "*/out?*/$1" '[ ! -e "$2" ] || { : >"$HOME/mv-lied"; exit 0; }'; }
+  lied() { [ -e "$home/mv-lied" ] || fail "mv never lied"; }
+  # two_in_one: its instance has a second session, $C, with a job folder of its own.
+  two_in_one() {
+    sibling twin "$C"
+    jq --arg i "$C" '.session_id = $i | .dispatch_id = $i | .session_name = "worker_second"' "$sess" >"$root/.niwa/sessions/$C.json"
+    jq --arg i "$C" '.session_id = $i | .dispatch_id = $i | .session_name = "worker_second"' "$launch" >"$root/.niwa-launch/$C.json"
+    touch -t 202601021100 "$root/.niwa/sessions/$C.json"
+    ids="$W $C"
+  }
+  # both_read: the owner answered each of them, and both answers are cited.
+  both_read() {
+    asks "$O"
+    answers 2026-01-02T11:00:00Z
+    asks "anchor-$C" person:owner "$C"
+    answers 2026-01-02T11:00:00Z
+    word_says 000000000009
+    edit "$fake/word" '.decisions[1].decision.evidence = .decisions[0].decision.evidence'
+  }
+  for m in over late last; do
+    # What the second session has must keep both. In each of these, mv lies at one file.
+    mode_case "$m" "two sessions, and nothing speaks against either" 0 "finished:" 'two_in_one; both_read'
+    while IFS='|' read -r lies_at truth instead change_it; do
+      mode_case "$m" "the second session: $truth" 2 "$truth" "two_in_one; $change_it"
+      mode_case "$m" "the same, and mv lies at $lies_at" 2 "$unsure $instead" "two_in_one; $change_it; lies $lies_at"
+      lied
+    done <<'EOF'
+started|couldn't check: it isn't known what became of a session that it started|niwa's record of which session started which can't be read|jq -nc --arg w "$C" --arg c "$A" "{session_id: \$c, instance: \"other\", parent_session: {id: \$w, source: \"observed\"}}" >"$root/.niwa-lineage/$A.json"; echo "{}" >"$home/.claude/projects/p/$A.jsonl"; mkdir "$root/other"
+tail|not finished: its last turn didn't come to an end|the session's transcript can't be read|sed "s/end_turn/tool_use/" "$script" >"$home/.claude/projects/p/$C.jsonl"
+all-names|kept:|the temporary folder can't be written to|both_read; echo "anchor-$C" >"$runs_away"
+questions|not finished:|its question records can't be fully read|asks "anchor-$C" person:owner "$C"
+raised|not finished: a question that waits on it|koto's records of who a question is for can't all be read|asks "anchor-$B" "session:anchor-$C" "$B"
+readdressed|not finished: a question it passed on|koto's records of who a question is for can't all be read|asks "anchor-$B" person:owner "$B"; passes "anchor-$C" "$C" "anchor-$B"
+sent|not finished: a question it passed on|koto's records of who a question is for can't all be read|asks "anchor-$B" person:owner "$B"; passes "anchor-$C" "$C" "anchor-$B"
+EOF
+    # The first request was closed, and the second one wasn't.
+    for file in counts files; do
+      mode_case "$m" "the second session's request is open" 2 "$not" 'two_in_one; request closed'
+      mode_case "$m" "the same, and mv lies at $file" 2 "$unsure koto's requests can't be searched" "two_in_one; request closed; lies $file"
+      lied
+    done
+    # One session, and several runs. The second copy came from the instance, and find names
+    # the first one first.
+    sorted='also find "*imported-from*" "\$real \"\$@\" | $tools/sort; exit 0"'
+    mode_case "$m" "the second of two copies came from here" 2 "$copied" "copy a q1; copy b q2 \"\$inst\"; $sorted"
+    for file in imports folders; do
+      mode_case "$m" "the same, and mv lies at $file" 2 "$unsure can't read" "copy a q1; copy b q2 \"\$inst\"; $sorted; lies $file"
+      lied
+    done
+    # A question for a run that has since been moved aside; the one that has its name now is newer.
+    aside='in_unit mine_r1.sub; begun mine_r1.sub 2026-01-02T09:00:00Z; asks "anchor-$C" session:mine.sub "$C"; begun mine.sub 2026-01-02T10:45:00Z'
+    mode_case "$m" "a question for a run that was moved aside, and mv lies at first" 2 "$unsure koto's log of a run that a question may wait on can't be read" "$aside; lies first"
+    lied
+  done
+  # The last question: the second session has a new run in its job folder.
+  fresh='two_in_one; handed_over anchor-x; jq -c ".sessions = [{id: \"second_job_run\"}]" "$fake/runs" >"$fake/runs.in-${C%%-*}"; runlog second_job_run x "done" "{}"'
+  mode_case runs "the second session has a new run" 2 "$not it has a koto run that wasn't there during the last look" "$fresh"
+  for file in job-list job-names; do
+    mode_case runs "the same, and mv lies at $file" 2 "$unsure koto's list of the runs in its job folder can't be read" "$fresh; lies $file"
+    lied
+  done
+  handed=
+  # automatic.sh has the function from over.sh, which reads it in.
+  mode_case late "two sessions by the automatic rule" 0 "finished:" 'two_in_one; auto'
+  for file in list runs; do
+    mode_case late "the same, and mv lies at $file" 2 "$unsure koto's list of this session's runs can't be read" "two_in_one; auto; lies $file"
+    lied
+  done
+  # Two repositories: the branch of the second one has an open pull request.
+  beta='auto; cp -R "$inst/public/alpha" "$inst/public/beta"
+    g=$tools/git; $g -C "$inst/public/beta" branch -m work other; $g -C "$inst/public/beta" remote set-url origin https://github.com/example/beta.git
+    without gh; { echo "#!/bin/sh"; echo "case \$* in *{r0:*) exec $stand/gh \"\$@\" ;; esac"
+      echo "case \$* in *\\\"other\\\"*) n=\"{\\\"number\\\":7}\" ;; *) n= ;; esac"
+      echo "echo \"{\\\"data\\\":{\\\"b0\\\":{\\\"open\\\":{\\\"nodes\\\":[]},\\\"merged\\\":{\\\"nodes\\\":[]}},\\\"b1\\\":{\\\"open\\\":{\\\"nodes\\\":[\$n]},\\\"merged\\\":{\\\"nodes\\\":[]}}}}\""; } | standin "$work/min/gh"'
+  late "the second repository has an open pull request" 2 "$not pull request #7 is still open" "$beta"
+  late "the same, and mv lies at names" 2 "$unsure the branches of one of its repositories can't be read" "$beta; lies names"
+  lied
+  # The other lists. Both sessions are finished, but the second one's list isn't known.
+  no_runs="koto's list of this session's runs can't be read"
+  for m in over late last; do
+    for file in run-list run-names sought; do
+      mode_case "$m" "two sessions, and mv lies at $file" 2 "$unsure $no_runs" "two_in_one; both_read; lies $file"
+      lied
+    done
+    for file in its-list beside; do
+      mode_case "$m" "two sessions, and mv lies at $file" 2 "$unsure koto can't list the runs of the session that started it" \
+        "two_in_one; both_read; in_starters_unit near; lies $file"
+      lied
+    done
+    mode_case "$m" "two sessions, and mv lies at history" 2 "$unsure koto can't say what became of a question it asked" 'two_in_one; both_read; lies history'
+    lied
+  done
+  # The same six lists, where the second session has to stay. What keeps it came between the
+  # two looks: in_between CODE runs once, when the second one's transcript is read.
+  in_between() {
+    printf '%s\n' "PATH=$tools" "HOME=$home" "$1" >"$work/case/between.sh"
+    also tail "*$C.jsonl*" "[ -e \"\$HOME/between\" ] || { : >\"\$HOME/between\"; $shell $work/case/between.sh; }"
+  }
+  came_between() { [ -e "$home/between" ] || fail "nothing came between the two"; }
+  # koto lists one more run, late-one, in the instance, and it asked the owner something.
+  new_run='two_in_one; both_read; asks late-one person:owner "$B"; jq -c ".sessions += [{id: \"late-one\"}]" "$fake/runs" >"$work/case/more"
+    in_between "mv $work/case/more $fake/runs"'
+  # The same in the instance of the session that started both, and the run went on elsewhere.
+  new_beside='two_in_one; both_read; in_starters_unit near; log_of late-one; echo late-one >"$runs_away"
+    jq -c ".sessions += [{id: \"late-one\"}]" "$fake/runs.in-boss" >"$work/case/more"; in_between "mv $work/case/more $fake/runs.in-boss"'
+  for m in over late last; do
+    mode_case "$m" "a run came between two sessions" 2 "$not" "$new_run"
+    came_between
+    for file in run-list run-names; do
+      mode_case "$m" "a run came between two sessions, and mv lies at $file" 2 "$unsure $no_runs" "$new_run; lies $file"
+      came_between
+      lied
+    done
+    mode_case "$m" "a run of their starter's came between two sessions" 2 "kept: a koto run of its, or of the session that started it, was continued" "$new_beside"
+    came_between
+    mode_case "$m" "a run of their starter's came between two sessions, and mv lies at its-list" 2 \
+      "$unsure koto can't list the runs of the session that started it" "$new_beside; lies its-list"
+    came_between
+    lied
+  done
+  # A repository came between them, deeper than the look for branches goes.
+  new_clone='two_in_one; auto; mkdir -p "$work/case/deep/c"; cp -R "$inst/public/alpha" "$work/case/deep/c/d"; in_between "mv $work/case/deep $inst/public/deep"'
+  late "a repository came between two sessions" 2 "$unsure a repository in its instance lies deeper than this looks" "$new_clone"
+  came_between
+  late "a repository came between two sessions, and mv lies at gits" 2 "$unsure its instance can't all be searched for repositories" "$new_clone; lies gits"
+  came_between
+  lied
+  # Two repositories, and nothing in between. The branches are read twice and compared.
+  late "the second repository's branch, and mv lies at refs" 2 "$unsure the branches of one of its repositories can't be read" "$beta; lies refs"
+  lied
+  second_remote="$beta"'; $g -C "$inst/public/beta" branch -D other >/dev/null 2>&1; $g -C "$inst/public/beta" remote add another https://github.com/example/other.git'
+  late "the second repository has another remote" 2 "$unsure one of its repositories has another remote than origin" "$second_remote"
+  late "the second repository has another remote, and mv lies at remotes" 2 "$unsure one of its repositories doesn't say where it comes from" "$second_remote; lies remotes"
+  lied
+  # Those that automatic.sh asks for, a second time for the second session.
+  mode_case late "two sessions, and mv lies at remotes" 2 "$unsure one of its repositories doesn't say where it comes from" 'two_in_one; auto; lies remotes'
+  lied
+  mode_case late "two sessions, and mv lies at gits" 2 "$unsure its instance can't all be searched for repositories" 'two_in_one; auto; lies gits'
+  lied
+  mode_case late "two sessions, and mv lies at refs" 2 "$unsure the branches of one of its repositories can't be read" 'two_in_one; auto; lies refs'
+  lied
+  cant='echo "grep: made up: Input/output error" >&2'
+  # A grep that says there's none, although there is, and has no word about it.
+  # says_none PATTERN ANSWER: the stand-in for it, for the calls that PATTERN names.
+  says_none() { also grep "$1" ": >\"\$HOME/grep-lied\"; ${2:+$2; }exit 1"; }
+  grep_lied() { [ -e "$home/grep-lied" ] || fail "grep never lied"; }
+  # A count of none for each file, and for each of koto's requests, of which there's one.
+  none_counted='echo 0; [ $# -lt 4 ] || echo 0'
+  none_named='echo "$5/r1/request.jsonl:0"; [ $# -lt 6 ] || echo "$6:0"'
+  # warned PATTERN: grep answers rightly, says that it couldn't read a file, and ends with 0.
+  warned() { also grep "$1" "\$real \"\$@\"; echo \"grep: made up: Permission denied\" >&2; : >\"\$HOME/grep-lied\"; exit 0"; }
+  # many_records: so many of them that find starts grep at least three times. $middle is
+  # one that the second of these starts gets. How many are needed depends on the system, and
+  # on the length of the run's name.
+  many_records() {
+    r=many-0123456789012345678901234567890123456789012345678901234567890123456789
+    log_of "$r"
+    records=$home/.koto/sessions/$r/ctx/koto/decisions
+    mkdir -p "$records"
+    goes=0
+    i=0
+    while [ "$goes" -lt 3 ] && [ "$i" -lt 40000 ]; do
+      upto=$((i + 3000))
+      while [ "$i" -lt "$upto" ]; do
+        i=$((i + 1))
+        echo '{"v":1,"kind":"judgment"}' >"$records/$((100000000000 + i))"
+      done
+      find -L "$home/.koto/sessions" -maxdepth 5 -path '*/ctx/koto/decisions/[0-9]*' -exec sh -c 'shift $(($# / 2)); printf "%s\n" "$1"' sh {} + >"$work/goes"
+      goes=$(($(wc -l <"$work/goes")))
+    done
+    [ "$goes" -ge 3 ] || fail "only $goes starts"
+    middle=$(sed -n 2p "$work/goes")
+  }
+  # ask_middle: that one is a question of the session's.
+  ask_middle() {
+    r=${middle%/ctx/koto/decisions/*}
+    asks "${r##*/}"
+    mv "$asked" "$middle"
+  }
+  # in_the_middle FLAG CODE: CODE runs in that start of the grep with FLAG.
+  in_the_middle() {
+    also grep "\"$1 \"*" "echo x >>\"\$HOME/starts\"; case \" \$* \" in *\" $middle \"*) $tools/wc -l <\"\$HOME/starts\" >\"\$HOME/grep-lied\"; $2 ;; esac"
+  }
+  # There was a start before it and one after it.
+  was_middle() {
+    grep_lied
+    n=$(($(cat "$home/grep-lied")))
+    [ "$n" -gt 1 ] && [ "$n" -lt "$(($(wc -l <"$home/starts")))" ] || fail "it was start $n of $(($(wc -l <"$home/starts")))"
+  }
+  r1_unread="$unsure the log of this session's koto run r1 can't be read"
+  no_requests="$unsure koto's requests can't be searched"
+  for m in over late last; do
+    mode_case "$m" "a grep says none: a waiting message older than the word" 2 "$no_script" \
+      'queue 2026-01-02T11:10:00.000Z enqueue; says_none "-cF*queue*" "$none_counted"'
+    grep_lied
+    mode_case "$m" "a grep says none: a waiting message, and none is counted at all" 2 "$no_script" \
+      'queue 2026-01-02T11:10:00.000Z enqueue; says_none "-cF*queue*" ""'
+    grep_lied
+    mode_case "$m" "a grep can't read all: whether a message waits" 2 "$no_script" 'warned "-cF*queue*"'
+    grep_lied
+    mode_case "$m" "a grep says none: an imported run" 2 "$r1_unread" \
+      'one_run word; echo "$imported" >>"$log"; says_none "-cE*imported*r1.state*" "$none_counted"'
+    grep_lied
+    mode_case "$m" "a grep can't read all: whether a run was imported" 2 "$r1_unread" 'one_run word; warned "-cE*imported*r1.state*"'
+    grep_lied
+    mode_case "$m" "a grep says none: whether the last run is outside" 2 "$unsure" \
+      'log_of anchor-x; mkdir -p "$home/.koto/sessions/r1/ctx/koto/links/held-by"; : >"$home/.koto/sessions/r1/ctx/koto/links/held-by/anchor-$W"; says_none "-xF*" ""'
+    grep_lied
+    # The session's questions, among so many records that grep is started several times.
+    mode_case "$m" "many records, and none is a question" 0 "finished:" 'many_records; in_the_middle -lF ":"'
+    was_middle
+    mode_case "$m" "many records and a question" 2 "$not a question" 'many_records; ask_middle'
+    mode_case "$m" "a grep says none: a question among many records" 2 "$unsearched" 'many_records; ask_middle; in_the_middle -lF "exit 1"'
+    was_middle
+    mode_case "$m" "a grep says none: a question cut off among many records" 2 "$unsearched" \
+      'many_records; echo "{" >"$middle"; in_the_middle -LE "exit 1"'
+    was_middle
+    for which in -lF -LE; do
+      mode_case "$m" "a grep can't read all: one of many records, $which" 2 "$unsearched" \
+        'many_records; in_the_middle $which "\$real \"\$@\"; echo \"grep: made up: Permission denied\" >&2; exit 0"'
+      was_middle
+      mode_case "$m" "a grep ends with 2 and says nothing: one of many records, $which" 2 "$unsearched" \
+        'many_records; in_the_middle $which "\$real \"\$@\"; exit 2"'
+      was_middle
+    done
+    if [ "$(id -u)" != 0 ]; then
+      mode_case "$m" "one of many records can't be read" 2 "$unsearched" 'many_records; chmod 0 "$middle"'
+    fi
+    mode_case "$m" "a grep says none: a question, and one start" 2 "$unsearched" 'asks other; says_none "-lF*sought*" ""'
+    grep_lied
+    # What koto's requests say. With the line automatic nobody else has to vouch for it.
+    mode_case "$m" "a grep says none: only a closed request" 2 "" 'request closed; says_none "-rcF*" "$none_named"'
+    grep_lied
+    mode_case "$m" "a grep can't read all: koto's requests" 2 "$no_requests" 'request closed; warned "-rcF*"'
+    grep_lied
+    for how in 'open ".legs.work |= (.result = null | .disposition = \"open\")"' 'closed ".legs.work.result.status = \"failure\""'; do
+      mode_case "$m" "automatic, and its request isn't well: ${how%% *}" 2 "$not its koto request" "request $how; auto"
+      mode_case "$m" "a grep says none: automatic, and its request isn't well: ${how%% *}" 2 "$no_requests" \
+        "request $how; auto"'; says_none "-rcF*" "$none_named"'
+      grep_lied
+    done
+  done
+  # macOS's grep passes over a folder that isn't there, or a link that points nowhere, if it
+  # only looks for files of one name: it has no word about it and ends with 0.
+  # skips_missing [away]: the stand-in for it. With away, the folder goes away right before.
+  skips_missing() {
+    also grep "-rcF*" "${1:+$tools/mv \"\$5\" \"\$HOME/requests-away\";} [ -d \"\$5\" ] || { : >\"\$HOME/grep-lied\"; exec \$real -cHF -- \"\$4\" \"\$6\"; }"
+  }
+  for m in over late last; do
+    for how in 'open ".legs.work |= (.result = null | .disposition = \"open\")"' 'closed ".legs.work.result.status = \"failure\""'; do
+      mode_case "$m" "koto's requests are a link that points nowhere: ${how%% *}" 2 "$no_requests" \
+        "request $how; auto"'; mv "$home/.koto/requests" "$home/requests-away"; ln -s "$home/nowhere" "$home/.koto/requests"; skips_missing'
+      mode_case "$m" "koto's requests go away during the search: ${how%% *}" 2 "$no_requests" \
+        "request $how; auto"'; skips_missing away'
+      grep_lied
+      # A link to a folder that's there: grep follows it, or the number of files is wrong.
+      mode_case "$m" "koto's requests are a link to a folder: ${how%% *}" 2 "$not its koto request" \
+        "request $how; auto"'; mv "$home/.koto/requests" "$home/requests-away"; ln -s "$home/requests-away" "$home/.koto/requests"'
+      mode_case "$m" "koto's requests are a link to a folder, and grep doesn't follow it: ${how%% *}" 2 "$no_requests" \
+        "request $how; auto"'; mv "$home/.koto/requests" "$home/requests-away"; ln -s "$home/requests-away" "$home/.koto/requests"
+        also grep "-rcF*" ": >\"\$HOME/grep-lied\"; exec \$real -cHF -- \"\$4\" \"\$6\""'
+      grep_lied
+    done
+  done
+  # The folder of koto's runs, or what it's a link to, goes away right before one of the
+  # searches in it, for good or until right after it. find takes a link that points nowhere
+  # for a file, and ends well, unless there's a slash behind it.
+  # runs_away_at DEPTH folder|link [back]: the stand-in for the find with that -maxdepth.
+  runs_away_at() {
+    runs_in_link "$2"
+    also find "-L*-maxdepth?$1?*" "$tools/mv \"\$HOME/$runs_there\" \"\$HOME/runs-away\"; \$real \"\$@\"; s=\$?; : >\"\$HOME/find-asked\"
+      ${3:+$tools/mv \"\$HOME/runs-away\" \"\$HOME/$runs_there\";} exit \$s"
+  }
+  runs_in_link() {
+    runs_there=.koto/sessions
+    [ "$1" = link ] || return 0
+    runs_there=runs-there
+    mv "$home/.koto/sessions" "$home/runs-there"
+    ln -s "$home/runs-there" "$home/.koto/sessions"
+  }
+  find_asked() { [ -e "$home/find-asked" ] || fail "that find never ran"; }
+  cant_ask="$unsure koto can't say whether a koto run that asked the owner something is gone"
+  for m in over late last; do
+    for how in "folder" "folder back" "link" "link back"; do
+      mode_case "$m" "koto's runs go away before the search for copies: $how" 2 "$unsure koto's runs can't all be searched: " "one_run word; copy other r1; runs_away_at 4 $how"
+      find_asked
+      mode_case "$m" "koto's runs go away before the search for questions: $how" 2 "$unsure koto's runs can't all be searched for its questions" "asks other; runs_away_at 5 $how"
+      find_asked
+      mode_case "$m" "koto's runs go away before the search for gone runs: $how" 2 "$cant_ask" "removed r9; word_says; runs_away_at 6 $how"
+      find_asked
+    done
+    # find may write two slashes behind the folder. Nothing changes.
+    two_slashes='also find "-L*-maxdepth?[456]?*" ": >\"\$HOME/find-asked\"; shift 2; exec \$real -L \"\$HOME/.koto/sessions//\" \"\$@\""'
+    mode_case "$m" "two slashes: nothing there" 0 "finished:" "$two_slashes"
+    find_asked
+    mode_case "$m" "two slashes: a copy of a run of its" 2 "kept: a koto run is a copy" "one_run word; copy other r1; $two_slashes"
+    mode_case "$m" "two slashes: a copy that came from its instance" 2 "kept: " "one_run word; copy side x \"\$inst\"; $two_slashes"
+    mode_case "$m" "two slashes: a copy of another run" 0 "finished:" "copy side x; $two_slashes"
+    mode_case "$m" "two slashes: an open question" 2 "$not a question it asked is still open" "asks other; $two_slashes"
+    mode_case "$m" "two slashes: its own question, answered and read" 0 "finished:" "asks \"\$O\"; answers 2026-01-02T11:00:00Z; word_says 000000000009; $two_slashes"
+    mode_case "$m" "two slashes: a run that asked is gone" 2 "kept: a koto run that asked the owner something isn't here any more" "removed r9; word_says 000000000009; $two_slashes"
+  done
+  # The two loops of the shell over that folder: it goes away right after the last program
+  # before the loop, and with back it comes back with the first one after it.
+  runs_away_after() {
+    runs_in_link "$2"
+    also find "-L*-maxdepth?$1?*" "\$real \"\$@\"; s=\$?; $tools/mv \"\$HOME/$runs_there\" \"\$HOME/runs-away\"; : >\"\$HOME/find-asked\"; exit \$s"
+    [ -n "${3-}" ] || return 0
+    for p in stat jq grep; do
+      also "$p" "*" "if [ -e \"\$HOME/runs-away\" ]; then $tools/mv \"\$HOME/runs-away\" \"\$HOME/$runs_there\"; fi"
+    done
+  }
+  who_holds="$unsure it can't be read which session holds a koto run"
+  its_run="$unsure it holds the koto run r9 outside its instance"
+  a_listed_run='asks "$O"; answers 2026-01-02T11:00:00Z; word_says 000000000009; held_by_manager lead; echo lead >"$runs_away"'
+  for m in over late last; do
+    # Both keep the session while the folder is there.
+    mode_case "$m" "koto's runs stay, and it holds one" 2 "$its_run" 'held r9 "$W"'
+    mode_case "$m" "koto's runs stay, and one of its starter's is listed" 2 "kept: a koto run of its, or of the session that started it, was continued" "$a_listed_run"
+    for how in "folder" "folder back" "link" "link back"; do
+      mode_case "$m" "koto's runs go away before the look who holds one: $how" 2 "$who_holds" 'held r9 "$W"; runs_away_after 4 '"$how"
+      find_asked
+      mode_case "$m" "koto's runs go away before the look at its starter's: $how" 2 "$who_holds" "$a_listed_run; runs_away_after 6 $how"
+      find_asked
+    done
+    mode_case "$m" "there's no koto run at all" 2 "$unsure the log of this session's koto run anchor-x can't be read" 'mv "$home/.koto/sessions" "$home/runs-away"; mkdir "$home/.koto/sessions"'
+    mode_case "$m" "a koto run goes away while this looks who holds one" 2 "$who_holds" \
+      'one_run word; held r1 "$W"; mkdir "$home/.koto/sessions/z9"; also grep "-xF*" "rmdir \"\$HOME/.koto/sessions/z9\" 2>/dev/null"'
+    [ ! -e "$home/.koto/sessions/z9" ] || fail "that run is still there"
+  done
+  mode_case runs "koto's runs stay, and it holds one" 2 "$its_run" 'handed_over anchor-x; held r9 "$W"'
+  for how in "folder" "folder back" "link" "link back"; do
+    mode_case runs "koto's runs go away before the look who holds one: $how" 2 "$who_holds" 'handed_over anchor-x; held r9 "$W"; runs_away_after 4 '"$how"
+    find_asked
+  done
+  handed=
+  # The mode runs looks for imported runs too.
+  for lie in says_none warned; do
+    name="runs: a grep isn't right about an imported run: $lie"
+    start
+    edit "$fake/runs" '.sessions += [{id: "run_a"}]'
+    runlog run_a x "done" "{}"
+    [ "$lie" = warned ] || echo "$imported" >>"$log"
+    handed_over anchor-x run_a
+    "$lie" "-cE*imported*run_a.state*" "$none_counted"
+    run over.sh runs
+    handed=
+    expect 2 "$unsure the log of this session's koto run run_a can't be read"
+    grep_lied
+  done
+  # What koto says about half a line, and grep's answer about it. The words are lost with
+  # "a call fails" further down.
+  for m in over last; do
+    for c in origin word; do
+      for text in "warning: truncated final line in x" "failed to parse last event line: x"; do
+        mode_case "$m" "half a line: koto says it at $c: $text" 2 "$half" 'echo "$text" >"$fake/$c.err"'
+        for status in 0 1 2; do
+          mode_case "$m" "half a line: koto says it at $c, and grep can't read it, status $status: $text" 2 "$half" \
+            'echo "$text" >"$fake/$c.err"; also grep "-*E?truncated*" "$cant; exit $status"'
+        done
+      done
+      mode_case "$m" "half a line: koto says something else at $c" 0 "finished:" 'echo "warning: x" >"$fake/$c.err"'
+    done
+    mode_case "$m" "half a line: a NUL byte before the words" 2 "$half" \
+      'its_koto "session origin" "printf \"a\\000b truncated final line\\n\"; exit 3"'
+    mode_case "$m" "half a line: the same, as macOS's grep says it" 2 "$half" \
+      'its_koto "session origin" "printf \"a\\000b truncated final line\\n\"; exit 3"; also grep "-*E?truncated*/out*" "echo \"Binary file \$3 matches\"; echo \"truncated final line\"; exit 0"'
+    mode_case "$m" "half a line: a NUL byte and other words" 2 "$unsure koto can't say which session" \
+      'its_koto "session origin" "printf \"a\\000b\\n\"; exit 3"'
+  done
+  # unheard NAME STATUS REASON CHANGE LOSS: while the notes are copied CHANGE happens, and
+  # LOSS says which programs lose their words.
+  unheard() {
+    name="before-remove: lost words: $1"
+    start
+    config=$home/.config/tsukumogami
+    log_of "anchor-$M"
+    printf '%s\n' "PATH=$tools" "HOME=$home" "$4" >"$work/case/change.sh"
+    without cp
+    prepare "$5"
+    also cp "*.part-*" "\$real \"\$@\" || exit; $shell $work/case/change.sh; exit 0"
+    run before-remove.sh
+    expect "$2" "$3"
+  }
+  other_new='mkdir -p "$HOME/.koto/sessions/aa/ctx/koto/decisions"; echo "{\"kind\":\"judgment\",\"subject\":{\"what\":\"x\"}}" >"$HOME/.koto/sessions/aa/ctx/koto/decisions/000000000001"'
+  unheard "none, and somebody else's new record" 0 "finished: checked again" "$other_new" 'for t in awk ls cat jq; do also "$t" "*" "[ -f /dev/stdout ] || :"; done'
+  unheard "what changed among the records" 2 "$not_read" "$their_undo" 'also awk "*" "$gone_words"'
+  unheard "what changed among the records, but for the first" 2 "$not_read" "$other_new; $their_word" 'also awk "*" "$(only "head -n 1")"'
+  unheard "the list of the transcripts" 2 "$message_came" 'echo "{\"type\":\"queue-operation\"}" >>"$HOME/.claude/projects/p/'"$W"'.jsonl"' 'also ls "*.jsonl" "$gone_words"'
+  unheard "how many messages wait" 2 "$message_came" \
+    'jq -c ".inFlight = {queued: 1}" "$HOME/.claude/jobs/11111111/state.json" >"$HOME/new"; cat "$HOME/new" >"$HOME/.claude/jobs/11111111/state.json"' 'also jq "-c?.inFlight.queued?*" "$gone_words"'
+  unheard "the list of runs elsewhere" 2 "$away_changed" 'echo x >>"$HOME/.config/tsukumogami/runs-continued-elsewhere"' \
+    ': >"$config/runs-continued-elsewhere"; also ls "*/runs-continued-elsewhere" "$gone_words"; also cat "*/runs-continued-elsewhere" "$gone_words"'
+  # In a pipe too: these two notes are compared without a word.
+  unheard "the notes themselves" 2 "$away_changed" 'echo x >>"$HOME/.config/tsukumogami/runs-continued-elsewhere"' \
+    ': >"$config/runs-continued-elsewhere"; also cat "*/.late/*.runs-continued-elsewhere" "exit 0"'
+  if [ -z "$honest_only" ]; then
+    echo 'printf() { case "$1:${FUNCNAME[1]-main}" in %.8s:main) builtin printf "x%.8s" "$2" ;; *) builtin printf "$@" ;; esac; }' >"$work/lie"
+    honest=$shell
+    shell=$work/lies
+    name="before-remove: lost words: the name of the job folder"
+    start
+    run before-remove.sh
+    expect 0 "finished: checked again, and 1 of its notes copied"
+    [ -e "$copy/tmp/note.md" ] || fail "the note isn't in the copy"
+    # What has to be read before the command can't be printed, and the command could be.
+    for unprinted in "*'    | Which'*:ask_first" "*'Runs that were continued'*" "*'Nothing is recorded yet. With'*" "*'The manager confirms too'*" "*'These record in koto'*" "*'If the session made any other koto run'*"; do
+      echo "printf() { case \"\$*:\${FUNCNAME[1]-}\" in $unprinted) return 1 ;; *) builtin printf \"\$@\" ;; esac; }" >"$work/lie"
+      name="finished: lost words: $unprinted"
+      start
+      # The last of them is printed only while some sessions are never searched.
+      prepare 'asks "$O"; answers 2026-01-02T11:00:00Z; case $unprinted in *"any other"*) echo other-run >"$runs_away"; echo "$C" >"$nevers" ;; esac'
+      run finished.sh worker_one
+      refuses "what has to be read first can't be printed, so nothing is recorded and the command to confirm isn't printed"
+      case $said in *"finished.sh --as-of"*) fail "prints the command" ;; esac
+    done
+    shell=$honest
+  fi
+  # A grep that couldn't read a file to its end, says so, and ends well with what it has.
+  # cut_after LINES: as if the file ended after so many lines. The scripts' own file, if
+  # there's one, has one line that grep finds.
+  cut_after() {
+    echo "$cant; own=; for f in \"\$@\"; do case \$f in */niwa-over.*) own=\$f ;; *) cut=\$f ;; esac; done"
+    echo "$tools/head -n $1 \"\$cut\" | \$real \"\$1\" \"\$2\"; s=\$?; [ -z \"\$own\" ] || { echo 1; s=0; }; exit ${2-\$s}"
+  }
+  for m in over late last; do
+    # The message waits behind the cut: before it there's none, or one that got its turn.
+    for with_status in 1 0; do
+      mode_case "$m" "lost words: grep can't read the transcript to its end: $with_status" 2 "$no_script" \
+        'upto_line=$(($(wc -l <"$script"))); [ $with_status = 1 ] || { queue 2026-01-02T11:10:00.000Z enqueue; queue 2026-01-02T11:11:00.000Z dequeue; upto_line=$((upto_line + 2)); }
+          queue 2026-01-02T11:12:00.000Z enqueue; also grep "*queue-operation*" "$(cut_after "$upto_line")"'
+      mode_case "$m" "lost words: grep can't read its run's log to its end: $with_status" 2 "$unsure the log of this session's koto run r1 can't be read" \
+        'one_run word; upto_line=$(($(wc -l <"$log"))); echo "$imported" >>"$log"; also grep "-cE*imported*r1.state.jsonl*" "$(cut_after "$upto_line" "$with_status")"'
+    done
+    mode_case "$m" "lost words: grep can't read a copy's log to its end" 2 "$unsure can't read " \
+      'one_run word; copy a q1 /a "$inst"; also grep "*session_imported*koto-a.state.jsonl" "$(cut_after 2)"'
+    # The lines, but not their number.
+    mode_case "$m" "lost words: grep can't read a copy's log to its end the second time" 2 "$unsure can't read " \
+      'one_run word; copy a q1 /a; also grep "-E*session_imported*koto-a.state.jsonl" "$cant"'
+    [ "$m" = late ] || mode_case "$m" "lost words: grep can't read what koto said" 2 "$half" \
+      'echo "truncated final line" >"$fake/origin.err"; also grep "*truncated*/err*" "$cant; exit 1"'
+    mode_case "$m" "lost words: grep says nothing, and all of these are read" 0 "finished:" \
+      'one_run word; copy a q1 /a; queue 2026-01-02T11:10:00.000Z enqueue; queue 2026-01-02T11:11:00.000Z dequeue; also grep "*" ":"'
+  done
+  for with_status in 1 0; do
+    name="runs: lost words: grep can't read a run's log to its end: $with_status"
+    start
+    edit "$fake/runs" '.sessions += [{id: "run_a"}]'
+    runlog run_a x "done" "{}"
+    upto_line=$(($(wc -l <"$log")))
+    echo "$imported" >>"$log"
+    handed_over anchor-x run_a
+    also grep "-cE*imported*run_a.state.jsonl*" "$(cut_after "$upto_line" "$with_status")"
+    run over.sh runs
+    handed=
+    expect 2 "$unsure the log of this session's koto run run_a can't be read"
+  done
+  name="runs: lost words: grep can't read a copy's log to its end"
+  start
+  edit "$fake/runs" '.sessions += [{id: "run_a"}]'
+  runlog run_a x "done" "{}"
+  copy a q1 /a "$inst"
+  handed_over anchor-x run_a
+  also grep "*session_imported*koto-a.state.jsonl" "$(cut_after 2)"
+  run over.sh runs
+  handed=
+  expect 2 "$unsure can't read "
+  # Its id came onto the list during the copying. Nothing of it is read from then on.
+  for how in 'grep "-?F?-e?$W*" "$cant; echo 0; exit 1"' 'grep "-?F?-e?$W*" "$cant; echo 0; exit 0"' \
+    'sed "*.after.sessions-never-searched" "echo \"sed: made up: Input/output error\" >&2; exit 0"'; do
+    unheard "the list of those never searched can't be read whole: ${how%% *} ${how##* }" 2 "$not_read" "echo $W >>\"\$HOME/.config/tsukumogami/sessions-never-searched\"" \
+      "also $how"'; also ls "*$W.jsonl" "! $tools/grep -q $W $nevers || : >$work/case/read"'
+    [ ! -e "$work/case/read" ] || fail "read something of the session's"
+  done
+  unheard "its id on that list, and sed and grep say nothing" 2 "$list_changed" "echo $W >>\"\$HOME/.config/tsukumogami/sessions-never-searched\"" \
+    'also grep "*" ":"; also sed "*" ":"; also ls "*$W.jsonl" "! $tools/grep -q $W $nevers || : >$work/case/read"'
+  [ ! -e "$work/case/read" ] || fail "read something of the session's"
+  # --- The calls that the sweep lets fail, although the answer is yes ---
+  # Each of them fails here by itself, and a session that has to stay does. at_once WHEN HOW:
+  # the first such call for which WHEN is true prints nothing and ends with 1 (fails) or 0
+  # (nothing), or prints half of it.
+  at_once() {
+    case $2 in
+    fails) ends_so="exit 1" ;;
+    nothing) ends_so="exit 0" ;;
+    half) ends_so="all=\$(\$real \"\$@\"); echo \"\$all\" | $tools/cut -c1-\$((\${#all} / 2)); exit 0" ;;
+    esac
+    echo "[ -e \"\$HOME/failed\" ] || ! { $1; } || { : >\"\$HOME/failed\"; $ends_so; }"
+  }
+  it_failed() { [ -e "$home/failed" ] || fail "that call never came"; }
+  # fails_and NAME STATUS REASON CHANGE LOSS: like unheard, but CHANGE happens during the last look.
+  fails_and() {
+    name="before-remove: a call fails: $1"
+    start
+    config=$home/.config/tsukumogami
+    log_of "anchor-$M"
+    printf '%s\n' "PATH=$tools" "HOME=$home" "$4" >"$work/case/change.sh"
+    its_koto "decisions open" "[ ! -e $work/case/looked ] || $shell $work/case/change.sh; : >$work/case/looked"
+    prepare "$5"
+    run before-remove.sh
+    expect "$2" "$3"
+    it_failed
+    [ -d "$inst/public/alpha" ] || fail "something of the instance is gone"
+  }
+  keep_line='echo "keep worker_one" >>"$HOME/.config/tsukumogami/remove-finished-sessions"'
+  never_line="echo $W >>\"\$HOME/.config/tsukumogami/sessions-never-searched\""
+  # The names are noted right before the first two of these calls.
+  names_noted='(set -- "$HOME"/.local/state/tsukumogami/kept-sessions/.late/.*.names; [ -e "$1" ])'
+  for how in fails nothing half; do
+    # Without the time the last look gets its ordinary three seconds.
+    no_clock="also date '*' '$(at_once "$names_noted" "$how")'"
+    fails_and "the time for the longer look ($how), and nothing changes" 0 "finished: checked again" ":" "$no_clock"
+    [ ! -e "$memory/.late/.long" ] || fail "it had the longer look"
+    fails_and "the time for the longer look ($how), and a keep line" 2 "$switch_changed" "$keep_line" "$no_clock"
+    fails_and "the time for the longer look ($how), and the starter takes the word back" 2 "$no_time a message or a new record came in" "$their_undo" "$no_clock"
+    fails_and "the time for the longer look ($how), and koto takes longer than that" 2 "$no_time" "sleep 5" "delivered; $no_clock"
+  done
+  for how in fails nothing; do
+    # Without its last line, the last look's whole answer still counts.
+    no_tail="also tail '-n?1' '$(at_once "$names_noted" "$how")'"
+    fails_and "the last look's last line ($how), and nothing changes" 0 "finished: checked again" ":" "$no_tail"
+    fails_and "the last look's last line ($how), and a keep line" 2 "$switch_changed" "$keep_line" "$no_tail"
+    fails_and "the last look's last line ($how), and the starter takes the word back" 2 "$no_time a message or a new record came in" "$their_undo" "$no_tail"
+    fails_and "the last look's last line ($how), and koto takes too long" 2 "" "sleep 12" "$no_tail"
+  done
+  # The list of those never searched, read three times: at first, after the copying, and after
+  # the last question. Whether the session is on it, the looks read by themselves.
+  others_on_it='printf "# x\n%s # y\n" "$B" >"$nevers"; '
+  for how in nothing half; do
+    for nth in 1 2 3; do
+      no_sed="also sed '*sessions-never-searched' '$(at_once "echo >>\"\$HOME/seds\"; [ \"\$($tools/wc -l <\"\$HOME/seds\")\" -eq $nth ]" "$how")'"
+      fails_and "that list, call $nth ($how), and it isn't on it" 0 "finished: checked again" ":" "$others_on_it$no_sed"
+      # Then it stops before the third.
+      [ "$nth" = 3 ] || fails_and "that list, call $nth ($how), and it comes onto it during the look" 2 "" "$never_line" "$others_on_it$no_sed"
+      unheard "that list, call $nth ($how), and it comes onto it during the copying" 2 "" "$never_line" "$others_on_it$no_sed"
+    done
+    name="before-remove: a call fails: that list ($how), and it's on it"
+    start
+    printf '# x\n%s # y\n' "$W" >"$nevers"
+    prepare "also sed '*sessions-never-searched' '$(at_once : "$how")'"
+    run before-remove.sh
+    counted
+    [ "$rc" = 2 ] || fail "exit $rc: $last"
+  done
+  # grep finds the words about half a line in what koto said, and says no.
+  for m in over late last; do
+    for c in origin word needed; do
+      [ "$m$c" != overneeded ] || continue
+      mode_case "$m" "a call fails: koto speaks of half a line at $c, and grep doesn't find it" 2 "" \
+        'echo "truncated final line" >"$fake/$c.err"; also grep "-*E?truncated*" "$(at_once "\$real -q \"\$@\"" fails)"'
+      it_failed
+    done
+  done
+  # The first list of its runs, when a request names the session. For the automatic rule the
+  # runs are listed again. For a closed request it says whether the session opened it itself.
+  for tool in env koto; do
+    for how in nothing half; do
+      # The koto here is a stand-in already, so this one runs that.
+      if [ "$tool" = koto ]; then
+        no_list="its_koto - :; printf '#!/bin/sh\nreal=%s\ncase \"\$*\" in session?list*) %s ;; esac\nexec \$real \"\$@\"\n' '$stand/koto' '$(at_once : "$how")' | standin \"\$work/min/koto\""
+      else
+        no_list="also env '*session?list*' '$(at_once : "$how")'"
+      fi
+      for m in over late last; do
+        mode_case "$m" "a call fails: the first list of its runs, by $tool ($how), and its own run opened the request" 2 "" \
+          "$mine; by requested_by r1; $no_list"
+        it_failed
+      done
+      for stays in nobody OPEN keep question; do
+        name="late: a call fails: the first list of its runs, by $tool ($how), automatic, and $stays"
+        start
+        request open
+        auto
+        run over.sh late
+        expect 2 "$not everything else is met; its koto request was never closed"
+        note=$home/.local/state/tsukumogami/named/unit
+        sed "1s/.*/$(($(date +%s) - 60))/" "$note" >"$work/older"
+        cat "$work/older" >"$note"
+        case $stays in
+        nobody) ;;
+        OPEN) one OPEN null ;;
+        keep) echo "keep worker_one" >>"$switch" ;;
+        question) asks r1 ;;
+        esac
+        prepare "$no_list"
+        run over.sh late
+        # With nothing in its way it goes, so what keeps the others is what was changed.
+        if [ "$stays" = nobody ]; then expect 0 "finished:"; else expect 2 ""; fi
+        [ "$stays" = keep ] || it_failed
+      done
+    done
+  done
+  # --- What a session's safety depends on, where the sweep lets a call fail ---
+  # Each has a session that has to stay for a reason that this call would show.
+  # nth_call N HOW [WHEN]: the Nth such call for which WHEN is true. Half of it ends as the whole does.
+  nth_call() {
+    case $2 in
+    fails) ends_so="exit 1" ;;
+    nothing) ends_so="exit 0" ;;
+    half) ends_so="all=\$(\$real \"\$@\"); s=\$?; printf %s \"\$all\" | $tools/head -c \$((\${#all} / 2)); exit \$s" ;;
+    esac
+    echo "[ -e \"\$HOME/failed\" ] || ! { ${3:-:}; } || { echo >>\"\$HOME/calls-seen\"; [ \"\$($tools/wc -l <\"\$HOME/calls-seen\")\" -ne $1 ] || { : >\"\$HOME/failed\"; $ends_so; }; }"
+  }
+  # during WHEN NAME STATUS REASON CHANGE LOSS [BEFORE]: like meanwhile, and one call fails.
+  during() {
+    name="before-remove: a call fails: $2, during the $1"
+    start
+    config=$home/.config/tsukumogami
+    log_of "anchor-$M"
+    prepare "${7-}"
+    printf '%s\n' "PATH=$tools" "HOME=$home" "$5" >"$work/case/change.sh"
+    case $1 in
+    look) its_koto "decisions open" "[ ! -e $work/case/looked ] || $shell $work/case/change.sh; : >$work/case/looked" ;;
+    question) its_koto "session needed" "[ ! -e $copy ] || [ -e $work/case/looked ] || { : >$work/case/looked; $shell $work/case/change.sh; }" ;;
+    copy) also cp "*.part-*" "\$real \"\$@\" || exit; [ -e $work/case/looked ] || { : >$work/case/looked; $shell $work/case/change.sh; }; exit 0" ;;
+    esac
+    prepare "$6"
+    run before-remove.sh
+    expect "$3" "$4"
+    # A look that failed already doesn't get as far as the change.
+    [ -e "$work/case/looked" ] || [ -e "$home/failed" ] || fail "the change never came"
+    [ -z "$6" ] || it_failed
+  }
+  # Whether one of the four lists changed: compared after the copying, and after the last question.
+  for list in remove-finished-sessions sessions-never-searched runs-continued-elsewhere messages; do
+    before_it=
+    case $list in
+    remove*) change_it=$keep_line ;;
+    sessions*) change_it=$never_line ;;
+    runs*) change_it='echo x >>"$HOME/.config/tsukumogami/runs-continued-elsewhere"' before_it=': >"$config/runs-continued-elsewhere"' ;;
+    messages) change_it='echo "{}" >>"$HOME/.claude/projects/p/'"$W"'.jsonl"' ;;
+    esac
+    # And one of the two notes can't be read again, or not all of it.
+    for note in before after; do
+      for how in fails nothing half; do
+        during copy "the $note note about $list ($how), and nothing changes" 2 "" ":" "also cat '*.$note.$list' '$(nth_call 1 "$how")'" "$before_it"
+      done
+    done
+    for when in copy question; do
+      during "$when" "none, and $list changes" 2 "" "$change_it" "" "$before_it"
+      for n in 1 2; do
+        # The second one only comes when nothing changed before it.
+        [ "$when$n" = copy1 ] || [ "$when$n" = question2 ] || continue
+        during "$when" "whether $list changed, comparison $n (nothing)" 2 "" "$change_it" "also cmp '*.$list' '$(nth_call "$n" nothing)'" "$before_it"
+      done
+    done
+  done
+  # Nothing is noted about the messages of a unit without sessions, or of one that's never
+  # searched. Two such notes are the same. over.sh keeps both, so here it's a stand-in.
+  for change in 'ids=' 'echo "$W" >>"$nevers"'; do
+    name="before-remove: two empty notes about messages are the same, after: $change"
+    start
+    prepare "$change"
+    printf '%s\n' 'case $1 in runs) echo "no koto run needs it" ;; *) echo "finished: x" ;; esac' >"$root/.niwa/answers/over.sh"
+    run before-remove.sh
+    expect 0 "finished: checked again"
+  done
+  # The ends of koto's logs. One of them ends in half a line, and each call that looks for
+  # that fails once: in the first look, or in the second one.
+  ends_half="$unsure one of koto's logs on this machine ends in half a line"
+  for m in over late last runs store; do
+    mode_case "$m" "a call fails: none, and a log ends in half a line" 2 "$ends_half" 'handed_over anchor-x; cut_log somebody'
+    while IFS='|' read -r tool called_with ways; do
+      for how in $ways; do
+        for n in 1 2; do
+          mode_case "$m" "a call fails: the ends of koto's logs, look $n, $tool ${called_with##*[?]} ($how)" 2 "$unsure" \
+            "handed_over anchor-x; cut_log somebody; also $tool \"$called_with\" \"\$(nth_call $n $how)\""
+          it_failed
+        done
+      done
+    done <<'EOT'
+find|*-size?+0?-print|fails nothing half
+mv|*/out?*/logs|fails nothing
+wc|-l?*/logs|fails nothing half
+find|*-size?+0?-exec*|fails nothing half
+tail|-q?-c?1?*|fails nothing half
+EOT
+  done
+  handed=
+  # What a question for a run of its is searched by. No other call shows that there's one.
+  for m in over late last; do
+    for asks_it in 'in_unit mine; asks "anchor-$C" session:mine "$C"' 'in_unit longer-name; in_unit mine; asks "anchor-$C" session:longer-name "$C"' 'in_unit mine; asks other'; do
+      mode_case "$m" "a call fails: none, and there's a question (${asks_it##*asks })" 2 "$not" "$asks_it"
+      for how in fails nothing half; do
+        mode_case "$m" "a call fails: the names a question is searched by ($how), and there's one (${asks_it##*asks })" 2 "" \
+          "$asks_it; also jq \"-Rrn?--arg?id*\" \"\$(nth_call 1 $how)\""
+        it_failed
+      done
+    done
+  done
+  # Whose word on having read an answer counts: only a run of its or of its starter's. Here
+  # another session's run called lead cites it, and half of the names would end in "lead".
+  foreign='in_unit leadab; asks "$O"; answers 2026-01-02T11:00:00Z; log_of lead; cites lead; word_says'
+  late "a call fails: none, and only somebody else cites the answer" 2 "$not" "$foreign"
+  for how in fails nothing half; do
+    late "a call fails: which runs of its count ($how), and only somebody else cites the answer" 2 "" "$foreign; also grep \"-v?^anchor-*\" \"\$(nth_call 1 $how)\""
+    it_failed
+  done
+  # koto is asked a second time who started it, for whether its shared store answers. The words
+  # on standard error say that it doesn't, whatever is missing beside them.
+  # second_origin HOW [gone]: that second call ends so; with gone, koto warns too.
+  second_origin() {
+    its_koto - :
+    warn=
+    [ -z "${2-}" ] || warn=": >>\"\$HOME/calls-seen\"; [ \"\$($tools/wc -l <\"\$HOME/calls-seen\")\" -ne 1 ] || echo \"warning: the shared store did not answer\" >&2; "
+    printf '#!/bin/sh\nreal=%s\ncase "$*" in session?origin*) %s ;; esac\nexec $real "$@"\n' "$stand/koto" "$warn$(nth_call 2 "$1")" | standin "$work/min/koto"
+    sh -n "$work/min/koto"
+  }
+  read_it='asks "$O"; answers 2026-01-02T11:00:00Z; word_says 000000000009'
+  late "a call fails: none, and the answer was read" 0 "finished:" "$read_it"
+  for how in fails nothing half; do
+    late "a call fails: who started it, asked again ($how), and the shared store doesn't answer" 2 "$unsure koto can't say which session started this one" "$read_it; second_origin $how gone"
+    it_failed
+    [ "$how" = fails ] || {
+      late "a call fails: who started it, asked again ($how), and a run went on elsewhere" 2 "kept:" "$read_it; echo \"\$O\" >\"\$runs_away\"; second_origin $how"
+      it_failed
+    }
+  done
+  # The names that are handed on. Both sessions of the instance have a run in their job folder,
+  # and during the copying somebody asks the first one's run something.
+  two_jobs='two_in_one; edit "$fake/runs" ".sessions += [{id: \"its_run\"}]"; runlog its_run x "done" "{}"
+    jq -c ".sessions = [{id: \"its_job_run\"}]" "$fake/runs" >"$fake/runs.in-${W%%-*}"; runlog its_job_run x "done" "{}"
+    jq -c ".sessions = [{id: \"second_job_run\"}]" "$fake/runs" >"$fake/runs.in-${C%%-*}"; runlog second_job_run x "done" "{}"'
+  asks_run() { echo 'mkdir -p "$HOME/.koto/sessions/other/ctx/koto/decisions"; echo "{\"kind\":\"escalate\",\"subject\":{\"recipient\":\"session:'"$1"'\"}}" >"$HOME/.koto/sessions/other/ctx/koto/decisions/000000000001"'; }
+  # A run that began and ended meanwhile, which only the last question sees.
+  began_too='jq -c ".sessions += [{id: \"late-one\"}]" "$HOME/fake/runs" >"$HOME/more"; cat "$HOME/more" >"$HOME/fake/runs"'
+  during copy "none, and an unrelated record" 0 "finished: checked again" "$(asks_run nobody)" "" "$two_jobs"
+  for r in its_run its_job_run second_job_run; do
+    during copy "none, and a question to $r" 2 "$record_came" "$(asks_run "$r")" "" "$two_jobs"
+  done
+  during copy "none, and a run that began and ended" 2 "$not it has a koto run that wasn't there during the last look" "$began_too" "" "$two_jobs; log_of late-one"
+  while IFS='|' read -r tool called_with what; do
+    for how in fails nothing half; do
+      no_names="also $tool '$called_with' '$(nth_call 1 "$how" "$names_noted")'"
+      for r in its_run its_job_run second_job_run; do
+        during copy "$what ($how), and a question to $r" 2 "" "$(asks_run "$r")" "$no_names" "$two_jobs"
+      done
+      during copy "$what ($how), and a run that began and ended" 2 "" "$began_too" "$no_names" "$two_jobs; log_of late-one"
+    done
+  done <<'EOT'
+jq|*sessions*/job-list|the names of the runs in a job folder
+cat|*/job-names|the runs of the first job folder, added to the others
+cat|*/run-names?*/jobs-names|the runs' names for the last question
+jq|*--rawfile?jobs*|all the names for the comparison
+EOT
+  # The answers themselves, and their last line. The late check, the last look and the last
+  # question each have one that says the session stays.
+  for how in fails nothing half; do
+    during look "the last look's whole answer ($how), and a word that's taken back" 2 "" "$their_undo" "also sh '*over.sh?last*' '$(nth_call 1 "$how")'"
+    during copy "the last question's whole answer ($how), and a run that began and ended" 2 "" "$began_too" "also sh '*over.sh?runs*' '$(nth_call 1 "$how")'" "log_of late-one"
+    name="before-remove: a call fails: the late check's whole answer ($how), and a keep line"
+    start
+    echo "keep worker_one" >>"$switch"
+    prepare "also sh '*over.sh?late*' '$(nth_call 1 "$how")'"
+    run before-remove.sh
+    expect 2 ""
+    it_failed
+    # Each time that a last line is taken, or all but the last line, until there's no such call.
+    for tool in "tail|-n?1" 'sed|$d'; do
+      for says_so in late look question; do
+        n=1
+        while :; do
+          name="before-remove: a call fails: ${tool%%|*} ${tool#*|}, call $n ($how), and the $says_so says that it stays"
+          start
+          config=$home/.config/tsukumogami
+          log_of "anchor-$M"
+          log_of late-one
+          case $says_so in
+          late) echo "keep worker_one" >>"$switch"; its_koto - : ;;
+          look)
+            printf '%s\n' "PATH=$tools" "HOME=$home" "$their_undo" >"$work/case/change.sh"
+            its_koto "decisions open" "[ ! -e $work/case/looked ] || $shell $work/case/change.sh; : >$work/case/looked" ;;
+          question)
+            printf '%s\n' "PATH=$tools" "HOME=$home" "$began_too" >"$work/case/change.sh"
+            also cp "*.part-*" "\$real \"\$@\" || exit; $shell $work/case/change.sh; exit 0" ;;
+          esac
+          pattern=${tool#*|}
+          prepare "also ${tool%%|*} '${pattern/\$/\\\$}' '$(nth_call "$n" "$how")'"
+          run before-remove.sh
+          expect 2 ""
+          [ -e "$home/failed" ] || break
+          n=$((n + 1))
+        done
+        # Once for the answer that's there each time.
+        [ "$n" -gt 1 ] || fail "no such call ever came"
+      done
+    done
+  done
+  # Which others are asked at the same time: twin has two sessions, and the second one asked
+  # the owner something. What is asked about must be all of it, or it isn't used.
+  for how in - fails nothing half last; do
+    name="pass: a call fails: which others are asked at the same time ($how), and one of twin's has to stay"
+    start
+    sibling twin "$B"
+    sibling third "$C"
+    edit "$root/.niwa/sessions/$C.json" '.instance_path = $p | .instance_name = "twin"' --arg p "$root/twin"
+    mv "$root/third" "$work/case/third"
+    asks "anchor-$C" person:owner "$C"
+    echo "$B $C" >"$work/case/ids.twin"
+    case $how in
+    -) ;;
+    last) also jq "*group_by*instance_path*" ": >\"\$HOME/failed\"; \$real \"\$@\" | $tools/sed \"s/ $C\\\$//\"; exit 0" ;;
+    *) also jq "*group_by*instance_path*" "$(nth_call 1 "$how")" ;;
+    esac
+    pass unit twin
+    answered unit 0 "finished: checked again"
+    answered twin 2 ""
+    [ "$how" = - ] || it_failed
+  done
+  # The calls that no session's safety depends on: the ones for copying the notes, for tidying up,
+  # for folders and rights, and for whose turn it is. In each, the same session has to stay, for
+  # over.sh because it asked something, and for before-remove.sh because a run came during the
+  # copying. Then the same calls fail for a session that may go: its notes are whole all the same,
+  # or it stays.
+  some_notes() {
+    mkdir -p "$notes/sub/deep"
+    echo "a note with some more text in it" >"$notes/note.md"
+    echo "another one, in a folder in a folder" >"$notes/sub/deep/er.md"
+    printf 'some\000thing' >"$notes/blob"
+  }
+  # table_call: the row's call fails. Where rm is a script that passes each call on to the next rm
+  # on PATH, it stays in front, and the stand-in comes before the system's, as in the sweeps.
+  table_call() {
+    [ "$path" = "$work/min" ] || without "$tool"
+    if [ "$tool" = rm ] && [ "$(head -c 2 "$tools/rm")" = "#!" ]; then
+      (tools=/bin && also rm "$called_with" "$(nth_call 1 "$how")")
+      rm -rf "$work/first"
+      mkdir "$work/first"
+      ln -s "$tools/rm" "$work/first/rm"
+      path=$work/first:$work/min
+    else
+      also "$tool" "$called_with" "$(nth_call 1 "$how")"
+    fi
+  }
+  while IFS='|' read -r asked_of tool called_with ways what; do
+    for how in $ways; do
+      name="$asked_of: a call fails: $what ($how), and the session has to stay"
+      start
+      if [ "$asked_of" = over.sh ]; then
+        asks other
+        prepare table_call
+        run over.sh over
+      else
+        some_notes
+        log_of "anchor-$M"
+        log_of late-one
+        printf '%s\n' "PATH=$tools" "HOME=$home" "$began_too" >"$work/case/change.sh"
+        also cp "*.part-*" "\$real \"\$@\" || exit; $shell $work/case/change.sh; exit 0"
+        prepare table_call
+        run before-remove.sh
+      fi
+      counted
+      [ "$rc" = 2 ] || fail "exit $rc, not 2 (said: $last)"
+      it_failed
+      [ "$asked_of" != over.sh ] || continue
+      name="$asked_of: a call fails: $what ($how), and the notes of a session that may go"
+      start
+      some_notes
+      prepare table_call
+      run before-remove.sh
+      counted
+      it_failed
+      [ "$rc" = 0 ] || { [ "$rc" = 2 ] || fail "exit $rc"; continue; }
+      cmp -s "$notes/note.md" "$copy/tmp/note.md" && cmp -s "$notes/sub/deep/er.md" "$copy/tmp/sub/deep/er.md" ||
+        fail "says yes, and a note is missing or isn't whole"
+      grep -q blob "$copy/LEFT-OUT.txt" || [ -e "$copy/tmp/blob" ] || fail "says yes, and nothing says that a file was left out"
+    done
+  done <<'EOT'
+before-remove.sh|cat|*/tmp/blob?*/tmp/note.md|fails nothing half|the quick look at the notes
+before-remove.sh|cat|*/tmp/sub/deep/er.md|fails nothing half|the quick look at a folder's notes
+before-remove.sh|tr|-d?*000|fails nothing half|the quick look without the zero bytes
+before-remove.sh|wc|-c|fails nothing half|how much the quick look read
+before-remove.sh|wc|-c?*/jobs/11111111/tmp/*|half|how big the notes are
+before-remove.sh|wc|-c?*/.part-*|half|how big their copies are
+before-remove.sh|chmod|700?*/finished-session-notes|nothing|the rights of the folder for notes
+before-remove.sh|mkdir|-p?*/kept-sessions|fails nothing|the folder for what a pass knows
+before-remove.sh|mkdir|-p?*/kept-sessions/.behind|fails nothing|the folder for those that wait
+before-remove.sh|rm|-f?*/.queue?*/.sizes?*/.wanted|nothing|tidying up the copy's own lists
+before-remove.sh|rm|-rf?*/.part-*|fails nothing|tidying up an earlier copy
+before-remove.sh|rm|-rf?*/kept-sessions/.late|nothing|tidying up the last pass
+before-remove.sh|rm|-f?*/kept-sessions/.behind/unit|fails nothing|that it waits no longer
+before-remove.sh|rm|-f?*/kept-sessions/unit|fails nothing|what was said about it before
+before-remove.sh|rm|-rf?*/niwa-over.??????|fails nothing|tidying up the temporary folder
+over.sh|rm|-rf?*/niwa-over.??????|fails nothing|tidying up the temporary folder
+over.sh|find|*?-name?niwa-over.*?-mmin?*|fails nothing|tidying up old temporary folders
+over.sh|find|*/tsukumogami/over/?-type?f?-mtime?*|fails nothing|tidying up old notes about passes
+over.sh|find|*/ctx/koto/decisions/?-type?f*|fails nothing|who was called finished, for the order
+over.sh|rm|-rf?*/over/missed?*/over/plain|fails nothing|what the last pass left
+over.sh|rm|-f?*/over/first/unit|fails nothing|that it had its turn
+over.sh|rm|-f?*/over/answers/unit?*/over/called/unit|fails nothing|its last answer
+over.sh|rm|-f?*/over/slow/unit|fails nothing|that its look ended in time
+over.sh|rm|-f?*/over/.began.*|fails nothing|when its last look began
+EOT
+  # What a pass knows. A call for it that fails can change when a session is asked, and what
+  # it's asked, never.
+  while IFS='|' read -r tool called_with nth; do
+    for how in fails nothing half; do
+      [ "$how" != half ] || [ "$tool" = jq ] || [ "$tool" = date ] || continue
+      for stays in nobody keep question; do
+        name="over: a call fails: call $nth of $tool $called_with ($how), and $stays"
+        start
+        kept_in=$home/.local/state/tsukumogami/over
+        clock=$kept_in/pass
+        mkdir -p "$kept_in/answers" "$kept_in/began" "$kept_in/slow" "$kept_in/called"
+        : >"$kept_in/began/unit"
+        echo "$(($(date +%s) - 60)) 0 yes" >"$clock"
+        case $called_with in *called*) : >"$kept_in/called/unit" ;; *) : >"$kept_in/favoured" ;; esac
+        case $stays in
+        nobody) edit "$fake/word" '.decisions = []' ;;
+        keep) echo "keep worker_one" >>"$switch" ;;
+        question) asks "$O" ;;
+        esac
+        when_so="echo >>\"\$HOME/nth\"; [ \"\$($tools/wc -l <\"\$HOME/nth\")\" -eq $nth ]"
+        # The look has ended, for its own folder is gone.
+        [ "$tool" != date ] || when_so="[ -e \"\$HOME/.local/state/tsukumogami/over/slow/unit\" ] && (set -- \"\$HOME\"/../niwa-over.*; [ ! -e \"\$1\" ])"
+        also "$tool" "$called_with" "$(at_once "$when_so" "$how")"
+        for next_too in "" yes; do
+          [ -z "$next_too" ] || aged_pass=$(cat "$clock")
+          [ -z "$next_too" ] || echo "$((${aged_pass%% *} - 60)) ${aged_pass#* }" >"$clock"
+          run over.sh over
+          counted
+          [ "$rc" = 2 ] || fail "exit $rc${next_too:+ in the next pass}: $last"
+        done
+        it_failed
+      done
+    done
+  done <<'EOF'
+date|*|1
+jq|-r?.parent_session_id*|1
+mv|*/over/favoured?*|1
+mv|*/over/called?*|1
+mv|-f?*/began/unit?*|1
+mv|*/out?*/files|1
+mv|-f?*/over/pass|1
+mv|-f?*/over/pass|2
+mv|-f?*/over/pass|3
+mv|-f?*/over/began/unit|1
+mv|-f?*/over/slow/unit|1
+EOF
+  # The other moves are the program's own: into a name that's taken, and of a file or a folder.
+  a_pass() {
+    start
+    delivered
+    kept_in=$home/.local/state/tsukumogami/over
+    clock=$kept_in/pass
+    mkdir -p "$kept_in/answers" "$kept_in/began" "$kept_in/slow" "$kept_in/called"
+  }
+  # nothing_left: each of its files got its own name.
+  nothing_left() { for f in "$kept_in"/.[!.]*; do [ ! -e "$f" ] || fail "there's still $f"; done; }
+  name="over: a look cut short puts back when its last one began"
+  a_pass
+  echo "$(date +%s) 2 yes" >"$clock"
+  echo earlier >"$kept_in/began/unit"
+  chmod 400 "$kept_in/began/unit"
+  : >"$fake/word.hang"
+  run over.sh
+  expect 2 "$unsure reading the records took longer than 1 seconds"
+  [ "$(cat "$kept_in/began/unit")" = earlier ] || fail "when it began is $(cat "$kept_in/began/unit")"
+  nothing_left
+  name="over: a new pass takes the place of the last one"
+  a_pass
+  at=$(($(date +%s) - 60))
+  echo "$at 0 yes" >"$clock"
+  chmod 400 "$clock"
+  : >"$kept_in/favoured"
+  : >"$kept_in/called/gone"
+  run over.sh
+  expect 0 "finished:"
+  read -r now_at _ <"$clock"
+  [ "$now_at" -ge "$((at + 60))" ] || fail "the pass is still the last one"
+  [ -e "$kept_in/plain" ] && [ ! -e "$kept_in/favoured" ] && [ -e "$kept_in/called/gone" ] || fail "that one of them had its turn isn't noted"
+  nothing_left
+  name="over: a new pass takes over who is called finished"
+  a_pass
+  echo "$(($(date +%s) - 60)) 0 yes" >"$clock"
+  : >"$kept_in/called/gone"
+  run over.sh
+  expect 2 "$unsure the time for one pass was used up"
+  [ -e "$kept_in/first/gone" ] && [ ! -e "$kept_in/called/gone" ] || fail "who goes first isn't noted"
+  nothing_left
+  for with_status in 0 1; do
+    name="before-remove: lost words: the search for sign-ins can't read a note to its end: $with_status"
+    start
+    echo 'token = abcdefghij0123456789' >"$notes/spaced.md"
+    also grep "-Eic*" "$cant; \$real \"\$@\" | $tools/sed 's/:[1-9]\$/:0/'; exit $with_status"
+    run before-remove.sh
+    expect 2 "$unsure the session's notes couldn't be copied: a file can't be read"
+    ! grep -rq abcdefghij "$store" 2>/dev/null || fail "a sign-in is in the copy"
+  done
+  name="finished: lost words: grep can't read what koto said"
+  start
+  echo "truncated final line" >"$fake/origin.err"
+  also grep "*truncated*/finished.*" "$cant; exit 1"
+  run finished.sh worker_one
+  refuses "a koto log that this needs ends in half a line"
+  for how in "$cant; exit 1" ":"; do
+    name="finished: lost words: the list of those never searched, and grep: $how"
+    start
+    echo "about somebody" >"$fake/origin.err"
+    echo 1 >"$fake/origin.rc"
+    case $how in :) ;; *) echo "$B" >"$nevers" ;; esac
+    also grep "-Eqv*never-searched" "$how"
+    run finished.sh worker_one
+    [ "$rc" = 1 ] || fail "exit $rc, not 1"
+    case $how:$(cat "$work/err") in
+    :*) ;;
+    *somebody*) fail "shows koto's words" ;;
+    esac
+    counted
+    [ "$how" != : ] || grep -q somebody "$work/err" || fail "doesn't show koto's words"
+  done
+  # What a person confirms is shown in full, or not at all.
+  cant_show="  that file isn't there or can't be used, so this can't be shown"
+  # away_list WHAT CONTENT SHOWN [CHANGE]: what the first step prints of the list of runs elsewhere.
+  away_list() {
+    name="finished: lost words: the runs that continued elsewhere: $1"
+    start
+    prepare 'asks "$O"; answers 2026-01-02T11:00:00Z'
+    printf "$2" >"$runs_away"
+    prepare "${4-:}"
+    run finished.sh worker_one
+    refuses "nothing is recorded"
+    case $said in *"runs-continued-elsewhere:
+$3
+
+Nothing is recorded yet."*) ;; *) fail "didn't print: $3, but: $said" ;; esac
+  }
+  listed_runs='# x\none-run\n\ntwo-run\n_three.run\n'
+  all_listed="  one-run
+  two-run
+  _three.run"
+  away_list "three" "$listed_runs" "$all_listed"
+  away_list "an empty file" "" "  none listed"
+  away_list "only comments" '# x\n\n' "  none listed"
+  for odd_list in 'one-run\n.\n' 'one-run\na b\ntwo-run\n' 'one-run\ntwo-run'; do
+    name="finished: lost words: the runs that continued elsewhere, and one line is odd: $odd_list"
+    start
+    prepare 'asks "$O"; answers 2026-01-02T11:00:00Z; printf "$odd_list" >"$runs_away"'
+    run finished.sh worker_one
+    refuses "nothing is recorded, because of what over.sh says: "
+    case $said in *one-run* | *"finished.sh --as-of"*) fail "printed: $said" ;; esac
+  done
+  # Here no program fails.
+  away_list "a NUL byte before a name" 'one-run\n\000two-run\n_three.run\n' "$all_listed"
+  only_two="$cant; \$real \"\$@\" | $tools/head -n 2"
+  away_list "a program can't read them to their end and says so" "$listed_runs" "$cant_show" \
+    'also grep "*-elsewhere" "$cant; exit 1"; also sed "*-elsewhere" "$only_two; exit 4"; also cat "*-elsewhere" "$only_two; exit 1"'
+  for killed in sed cat; do
+    case $killed in sed) all=$all_listed ;; *) all=$cant_show ;; esac
+    away_list "$killed is killed" "$listed_runs" "$all" 'also $killed "*-elsewhere" "kill -9 \$\$"'
+  done
+  # Two answers, in two runs.
+  both_answers='asks "$O"; answers 2026-01-02T11:00:00Z; in_unit r5; asks r5; answers 2026-01-02T11:00:00Z person 000000000010; edit "$history" ".question.text = \"Second\""'
+  both_ids=" --read id-m/000000000009,id-m/000000000010 --no-unread"
+  # these_answers WHAT CHANGE: the first step, with two answers that nobody has read.
+  these_answers() {
+    name="finished: lost words: two answers: $1"
+    start
+    prepare "$both_answers; $2"
+    run finished.sh worker_one
+  }
+  these_answers "all is well" 'also jq "*" ":"'
+  refuses "nothing is recorded yet"
+  for text in "    | Which" "    | Second" "000000000009, which counts" "000000000010, which counts" "$both_ids" "seen anchor-$M:000000000009" "seen anchor-$M:000000000010"; do
+    case $said in *"$text"*) ;; *) fail "didn't print: $text, but: $said" ;; esac
+  done
+  case $said in *"
+."*) fail "printed the dot: $said" ;; esac
+  for upto in 1 6 7 11; do
+    these_answers "jq shows $upto lines of them and ends well" 'also jq "*which?counts?as?unread*" "\$real \"\$@\" | $tools/head -n $upto; exit 0"'
+    refuses "the owner's answers can't be shown, so nothing is recorded"
+    [ -z "$said" ] || fail "printed: $said"
+  done
+  these_answers "jq gets only the first and ends well" 'also jq "*which?counts?as?unread*" "$tools/head -n 1 | \$real \"\$@\"; exit"'
+  refuses "the owner's answers can't be shown, so nothing is recorded"
+  [ -z "$said" ] || fail "printed: $said"
+  for upto in 0 1; do
+    these_answers "jq gives $upto of the commands that mark them and ends well" 'also jq "*question?seen*" "\$real \"\$@\" | $tools/head -n $upto; exit 0"'
+    refuses "the ids of the owner's answers can't be read"
+    [ -z "$said" ] || fail "printed: $said"
+  done
+  # What's recorded, told wrongly.
+  for lost_line in words counts; do
+    name="finished: lost words: --undo, and sed loses the line with $lost_line"
+    start
+    also sed "*$lost_line=*" 'kill -9 $$'
+    run finished.sh --undo worker_one
+    refuses "can't read what was recorded"
+    [ -z "$said" ] || fail "printed: $said"
+  done
+  name="finished: lost words: --undo, and sed loses nothing"
+  start
+  jq '.decisions[0].status = "reversed"' "$fake/word" >"$fake/word.after"
+  also sed "*" ":"
+  run finished.sh --undo worker_one
+  expect 0 "Taken back: worker_one"
+  # Two words, and koto lists "keep" first: "finished" is taken back first all the same.
+  # half_back WHAT ID TIME: koto doesn't take back the word ID; "keep" is of TIME.
+  half_back() {
+    name="finished: --undo, koto lists \"keep\" first, and $1"
+    start
+    edit "$fake/word" ".decisions[0].decision.time = \"2026-01-02T12:00:00.800000Z\" | .decisions |= [(.[0] | .id = \"d2\" | .decision.id = \"d2\" | .decision.time = \"$3\" | .decision.subject.what |= sub(\"finished\"; \"keep\"))] + ."
+    jq '.decisions[].status = "reversed"' "$fake/word" >"$fake/word.last"
+    without koto
+    { echo '#!/bin/sh'; echo "[ \"\$1 \$2 \$4\" != 'decisions reverse $2' ] || exit 1"
+      echo "$stand/koto \"\$@\" || exit"; echo "[ \"\$1 \$2 \$4\" != 'decisions reverse d2' ] || cat $fake/word.last >$fake/word"; } | standin "$work/min/koto"
+    run finished.sh --undo worker_one
+    taken=$(cut -d ' ' -f 4 "$fake/writes" 2>/dev/null)
+  }
+  for keep_time in 2026-01-02T13:00:00.500000Z 2026-01-02T12:00:00.200000Z; do
+    half_back "\"finished\" isn't taken back, $keep_time" d1 "$keep_time"
+    refuses "koto didn't take it back, so the word \"keep\" still holds"
+    half_back "\"keep\" isn't taken back, $keep_time" d2 "$keep_time"
+    counted
+    [ "$rc:$taken" = 1:d1 ] && grep -q "koto didn't take it back, so the word \"keep\" still holds" "$work/err" || fail "exit $rc, took back: $taken, said: $(cat "$work/err")"
+    half_back "both are taken back, $keep_time" none "$keep_time"
+    expect 0 "Taken back: worker_one isn't kept any more"
+    [ "$taken" = "d1
+d2" ] || fail "took back: $taken"
+  done
+  unheard "its id on that list, and sed fails without a word" 2 "$not_read" "echo $W >>\"\$HOME/.config/tsukumogami/sessions-never-searched\"" \
+    'also sed "*.after.sessions-never-searched" "exit 4"; also ls "*$W.jsonl" "! $tools/grep -q $W $nevers || : >$work/case/read"'
+  [ ! -e "$work/case/read" ] || fail "read something of the session's"
+  for m in over late last; do
+    # Their number is right, and so are the lines.
+    mode_case "$m" "lost words: grep can't read the transcript to its end the second time" 2 "$no_script" \
+      'queue 2026-01-02T11:10:00.000Z enqueue; queue 2026-01-02T11:11:00.000Z dequeue; also grep "-F*queue-operation*" "$cant"'
   done
   # jq writes all of the names for the next steps, and then says that it failed.
   name="before-remove: the names of its runs may not be whole, during the copy"
@@ -6104,10 +7296,12 @@ without() {
 # to stay. The exceptions are named below. Where notes are copied, they were
 # copied whole.
 # It takes some minutes, so it's a run of its own.
+# whole_names: the names of the runs that were handed on don't look whole when they aren't.
+whole_names() { [ -z "${handed-}" ] || [ "$(tail -n 1 "$handed")" != . ] || fail "hands over a part of the names, with the dot"; }
 sweep() {
   mkdir -p "$work/shim" "$work/first"
   # The clock that ends a run after its time is left out, with its sleep.
-  for t in cat chmod cp cut date diff env find gh git grep head jq koto ls mkdir mktemp mv rm sed sh sort stat tail tr uname uniq wc; do
+  for t in cat chmod cmp cp cut date diff env find gh git grep head jq koto ls mkdir mktemp mv rm sed sh sort stat tail tr uname uniq wc; do
     real=$stand/$t
     [ -e "$real" ] || real=$tools/$t
     [ -e "$real" ] || continue
@@ -6178,73 +7372,172 @@ EOF
         [ "$rc" != 1 ] || fail "exit 1"
         [ "$rc" = 0 ] || continue
         [ -z "${5-}" ] || fail "says yes: $last"
-        # Nine calls that may fail, each named in full: the sweep, the command,
-        # which call of it, how it fails, and the call itself. Any other call
-        # has to pass the list below.
+        # Calls that may fail, each named in full: the sweep, the command, which call
+        # of it, how it fails, and the call itself. Any other call has to pass the list
+        # below. Those with "a call fails" fail in the cases of that name too, where a
+        # session that has to stay does stay.
         by=$work/case/niwa-over
+        pass_notes=$home/.local/state/tsukumogami/over
+        kept_notes=$home/.local/state/tsukumogami/kept-sessions
         case "$1: $t $k $how: $(cat "$work/call")" in
-        # The runs were listed before, and that whole list is still there.
-        "a closed request: mv 7 nothing: $by".??????"/out $by".??????/run-list) continue ;;
-        # There is no request file, so there's nothing to find, and jq counts the files.
-        "the automatic rule, and earlier runs: grep 4 fails: -rcF --include=request.jsonl -- $W $home/.koto/requests") continue ;;
-        # The same: no file, and no line about one, is the right answer.
-        "the automatic rule, and earlier runs: grep 4 nothing: -rcF --include=request.jsonl -- $W $home/.koto/requests") continue ;;
-        # Nothing reads this first list: this request wasn't closed, and the runs are listed again.
+        # A call fails: nothing reads this first list, for this request wasn't closed, and the runs
+        # are listed again.
         "the automatic rule, and an open request: env 1 nothing: KOTO_SESSION_BACKEND=local koto session list --execution-dir $inst") continue ;;
-        # The same first list, with only its first half.
+        # A call fails: the same first list, with only its first half.
         "the automatic rule, and an open request: env 1 half: KOTO_SESSION_BACKEND=local koto session list --execution-dir $inst") continue ;;
-        # The same first list, and koto itself is what prints nothing.
+        # A call fails: the same first list, and koto itself is what prints nothing.
         "the automatic rule, and an open request: koto 5 nothing: session list --execution-dir $inst") continue ;;
-        # The same first list, and koto itself is what prints half.
+        # A call fails: the same first list, and koto itself is what prints half.
         "the automatic rule, and an open request: koto 5 half: session list --execution-dir $inst") continue ;;
-        # The same first list isn't put in its place, where nothing reads it.
-        "the automatic rule, and an open request: mv 6 nothing: $by".??????"/out $by".??????/run-list) continue ;;
-        # The second list isn't put in its place, and the first, whole one is still there.
-        "the automatic rule, and an open request: mv 9 nothing: $by".??????"/out $by".??????/run-list) continue ;;
+        # A call fails: without the time, the last look gets three seconds, not eight.
+        "the manager's word: date 5 fails: +%s" | "the manager's word: date 5 nothing: +%s" | "the manager's word: date 5 half: +%s") continue ;;
+        # A call fails: a copy of the list of those never searched looks changed, or the
+        # looks read the list by themselves.
+        "the manager's word: sed 2 nothing: s/#.*// $kept_notes/.late/."*.before.sessions-never-searched) continue ;;
+        "the manager's word: sed 2 half: s/#.*// $kept_notes/.late/."*.before.sessions-never-searched) continue ;;
+        "the manager's word: sed 3 nothing: s/#.*// $kept_notes/.late/."*.after.sessions-never-searched) continue ;;
+        "the manager's word: sed 3 half: s/#.*// $kept_notes/.late/."*.after.sessions-never-searched) continue ;;
+        "the manager's word: sed 4 nothing: s/#.*// $kept_notes/.late/."*.after.sessions-never-searched) continue ;;
+        "the manager's word: sed 4 half: s/#.*// $kept_notes/.late/."*.after.sessions-never-searched) continue ;;
+        # A call fails: the last look's exit status decides, and its last line is only shown.
+        "the manager's word: tail 7 fails: -n 1" | "the manager's word: tail 7 nothing: -n 1") continue ;;
+        # A call fails: how long this look took, which only says when it's asked again.
+        "the over command: date 6 fails: +%s" | "the over command: date 6 nothing: +%s" | "the over command: date 6 half: +%s") continue ;;
+        # A call fails: who started it, by which only the order is decided.
+        "the over command: jq 1 "*": -r .parent_session_id | strings .niwa/sessions/$W.json") continue ;;
+        # A call fails: whether those called finished go first in this pass.
+        "the over command: mv 1 "*": $pass_notes/favoured $pass_notes/plain") continue ;;
+        # A call fails: which ones were called finished in the last pass, so go first.
+        "the over command: mv 2 "*": $pass_notes/called $pass_notes/first") continue ;;
+        # A call fails: when this pass began and how much of its time is left.
+        "the over command: mv 3 nothing: -f $pass_notes/."*" $pass_notes/pass") continue ;;
+        "the over command: mv 8 nothing: -f $pass_notes/."*" $pass_notes/pass") continue ;;
+        "the over command: mv 18 fails: -f $pass_notes/."*" $pass_notes/pass") continue ;;
+        "the over command: mv 18 nothing: -f $pass_notes/."*" $pass_notes/pass") continue ;;
+        # A call fails: whether it was called finished, by which only the order is decided.
+        "the over command: mv 4 "*": $by".??????"/out $by".??????/files) continue ;;
+        # A call fails: when its last look began, which a look that's cut short puts back.
+        "the over command: mv 5 "*": -f $pass_notes/began/unit $pass_notes/.began."*) continue ;;
+        # A call fails: when this look begins, by which only the order is decided.
+        "the over command: mv 6 nothing: -f $pass_notes/."*" $pass_notes/began/unit") continue ;;
+        # A call fails: that a look began, so that one that hangs isn't asked in each pass.
+        "the over command: mv 7 nothing: -f $pass_notes/."*" $pass_notes/slow/unit") continue ;;
         esac
-        # The first look at the ends of koto's logs failed, and the second one made
-        # the same call again, which didn't.
-        if [ "$(cat "$work/next")" = "$(cat "$work/call")" ]; then
-          case "$t $(cat "$work/call")" in
-          "mv $by".??????"/out $by".??????/logs | "wc -l $by".??????/logs | "tail -q -c 1 $home/.koto/sessions/"*) continue ;;
-          esac
-        fi
-        case "$how $t $(cat "$work/call")" in
-        # The same look, and find is what failed: the second one begins with its list.
-        *" find "*" -size +0 -exec tail "*)
-          case "$(cat "$work/next")" in *" -size +0 -print") ;; *) fail "says yes: $last" ;; esac
-          ;;
-        # A search for copies that wasn't whole.
-        *" find "*imported-from*) fail "says yes: $last" ;;
-        # The same for its question records.
-        *" find "*decisions.end*) fail "says yes: $last" ;;
-        # The names for the next steps, and what goes into them. Without the dot at the end
-        # a new record keeps the session, and a list of its job folder's runs that was
-        # spoiled makes the last question keep it.
-        *" jq "*"--rawfile jobs "* | "nothing jq "*/job-list | "half jq "*/job-list | *" cat "*/job-names | "nothing mv "*/job-names)
-          [ -z "${handed-}" ] || [ "$(tail -n 1 "$handed")" != . ] || fail "hands over a part of the names, with the dot"
-          ;;
-        # The names of the runs: one that's missing there looks new to the last question.
-        *" cat "*/run-names" "*/jobs-names) ;;
-        # The id stands last in what is searched for, and a shorter one finds more. If more
-        # was cut off, the search doesn't find its own mark.
-        "half jq -Rrn --arg id "*/run-names) ;;
-        # What wasn't tidied up, or a folder that was there.
-        *" rm "* | "nothing chmod "* | *" mkdir "* | *" find "*) ;;
-        # The quick look for a zero byte in all the notes: then each is looked at.
-        *" cat "*/jobs/11111111/tmp/* | *" tr -d "* | *" wc -c") ;;
-        # The size stands before the name.
-        "half wc -c "*/jobs/11111111/tmp/* | "half wc -c "*/.part-*) ;;
-        # Which other sessions could be asked about at the same time.
-        *" jq "*"group_by(.instance_path)"*) ;;
-        # The answer without its end, which still says finished.
-        "half tail -n 1" | "half sed \$d") ;;
-        # A run of its own is missing there, so what that one cites doesn't count.
-        *" grep -v ^anchor- "*/run-names) ;;
-        # The second time only the exit status counts. The first time it says who started it.
-        "nothing koto session origin "* | "half koto session origin "*) ;;
-        # Its answer is the exit status, and that says all is well.
-        "half sh "*) ;;
+        # The other places, each with the way that it may fail. A new one is a fault until
+        # it stands here with its reason. $any_tmp is the scripts' own temporary folder.
+        #
+        # First those that a session's safety depends on. For each there are cases above in
+        # which this very call fails, and a session that has to stay does stay. They have the
+        # words in quotes in their names.
+        logs=$home/.koto/sessions
+        case "$2 $3: $how $t: $(cat "$work/call")" in
+        # "the ends of koto's logs": a look that fails is made again, and the second one didn't.
+        *": "*" find: -L $logs/ -maxdepth 2 -type f -name koto-*.state.jsonl -size +0 -print") ;;
+        *": "*" mv: $by".??????"/out $by".??????/logs) ;;
+        *": "*" wc: -l $by".??????/logs) ;;
+        *": "*" find: -L $logs/ $by".??????"/koto-end.state.jsonl -maxdepth 2 -type f -name koto-*.state.jsonl -size +0 -exec tail -q -c 1 {} +") ;;
+        *": "*" tail: -q -c 1 $logs/"*" $by".??????/koto-end.state.jsonl) ;;
+        # "all the names for the comparison": the dot is missing, and a new record keeps the session.
+        "over.sh last: "*" jq: -nr --rawfile runs $by".??????"/run-names --rawfile jobs $by".??????"/jobs-names "* | \
+          "before-remove.sh : "*" jq: -nr --rawfile runs $by".??????"/run-names --rawfile jobs $by".??????"/jobs-names "*) whole_names ;;
+        # "the runs' names for the last question": a run that isn't among them is a new one.
+        "over.sh last: "*" cat: $by".??????"/run-names $by".??????/jobs-names | \
+          "before-remove.sh : half cat: $by".??????"/run-names $by".??????/jobs-names) ;;
+        # "the runs of the first job folder, added to the others": the same.
+        "over.sh last: nothing cat: $by".??????/job-names | "over.sh last: half cat: $by".??????/job-names | \
+          "before-remove.sh : nothing cat: $by".??????/job-names) whole_names ;;
+        # "the names of the runs in a job folder": the same.
+        "over.sh last: nothing jq: -rs "*" $by".??????/job-list | "over.sh last: half jq: -rs "*" $by".??????/job-list | \
+          "before-remove.sh : nothing jq: -rs "*" $by".??????/job-list) whole_names ;;
+        # "the names a question is searched by": the id stands last, so the search misses its own mark.
+        "over.sh over: half jq: -Rrn --arg id $W "*" $by".??????/run-names | "over.sh late: half jq: -Rrn --arg id $W "*" $by".??????/run-names | \
+          "over.sh last: half jq: -Rrn --arg id $W "*" $by".??????/run-names | "before-remove.sh : half jq: -Rrn --arg id $W "*" $by".??????/run-names) ;;
+        # "which runs of its count": a run that's missing there can't say that it read an answer.
+        "over.sh late: nothing grep: -v ^anchor- $by".??????/run-names | "over.sh late: half grep: -v ^anchor- $by".??????/run-names) ;;
+        # "who started it, asked again": only the exit status and koto's warnings count then.
+        "over.sh late: nothing koto: session origin anchor-$W" | "over.sh late: half koto: session origin anchor-$W") ;;
+        # "the last look's whole answer": half a line still says finished, and the exit status decides.
+        "before-remove.sh : half sh: .niwa/answers/over.sh last 8") ;;
+        # "sed $d" and "tail -n 1": the same.
+        "before-remove.sh : half sed: \$d" | "before-remove.sh : half tail: -n 1") ;;
+        # "whether ... changed": the shell compares both notes too.
+        "before-remove.sh : nothing cmp: -s $kept_notes/.late/."*".before.messages $kept_notes/.late/."*.after.messages) ;;
+        "before-remove.sh : nothing cmp: -s $kept_notes/.late/."*".before.remove-finished-sessions $kept_notes/.late/."*.after.remove-finished-sessions) ;;
+        "before-remove.sh : nothing cmp: -s $kept_notes/.late/."*".before.runs-continued-elsewhere $kept_notes/.late/."*.after.runs-continued-elsewhere) ;;
+        "before-remove.sh : nothing cmp: -s $kept_notes/.late/."*".before.sessions-never-searched $kept_notes/.late/."*.after.sessions-never-searched) ;;
+        # "which others are asked at the same time": each of them is asked again by itself.
+        "before-remove.sh : "*" jq: -rs map("*"group_by(.instance_path)"*" .niwa/sessions/$W.json") ;;
+
+        # And those that no session's safety depends on. Each has its case in the table above.
+        # No session's safety depends on it: the quick look for a zero byte, and then each note is looked at.
+        # Case: "the quick look at the notes".
+        "before-remove.sh : "*" cat: $notes/blob $notes/note.md") ;;
+        # No session's safety depends on it: the same, for the notes in a folder.
+        # Case: "the quick look at a folder's notes".
+        "before-remove.sh : "*" cat: $notes/sub/deep/er.md") ;;
+        # No session's safety depends on it: the same, without the zero bytes.
+        # Case: "the quick look without the zero bytes".
+        "before-remove.sh : "*" tr: -d \\000") ;;
+        # No session's safety depends on it: the same, how much that was.
+        # Case: "how much the quick look read".
+        "before-remove.sh : "*" wc: -c") ;;
+        # No session's safety depends on it: how big a note is, and the size stands before the name.
+        # Case: "how big the notes are".
+        "before-remove.sh : half wc: -c $notes/blob $notes/note.md" | "before-remove.sh : half wc: -c $notes/note.md" | "before-remove.sh : half wc: -c $notes/sub/deep/er.md") ;;
+        # No session's safety depends on it: the same for the copies.
+        # Case: "how big their copies are".
+        "before-remove.sh : half wc: -c $store/.part-$W/tmp/note.md" | "before-remove.sh : half wc: -c $store/.part-$W/tmp/sub/deep/er.md") ;;
+        # No session's safety depends on it: who may read the folder with the notes.
+        # Case: "the rights of the folder for notes".
+        "before-remove.sh : nothing chmod: 700 $store") ;;
+        # No session's safety depends on it: a folder that's there already.
+        # Case: "the folder for what a pass knows".
+        "before-remove.sh : "*" mkdir: -p $kept_notes") ;;
+        # No session's safety depends on it: the folder for those that wait, for the order.
+        # Case: "the folder for those that wait".
+        "before-remove.sh : "*" mkdir: -p $kept_notes/.behind") ;;
+        # No session's safety depends on it: three lists stay beside the copied notes.
+        # Case: "tidying up the copy's own lists".
+        "before-remove.sh : nothing rm: -f $store/.part-$W/.queue $store/.part-$W/.sizes $store/.part-$W/.wanted") ;;
+        # No session's safety depends on it: an earlier copy that isn't there.
+        # Case: "tidying up an earlier copy".
+        "before-remove.sh : "*" rm: -rf $store/.part-$W") ;;
+        # No session's safety depends on it: the last pass's folder, which isn't there.
+        # Case: "tidying up the last pass".
+        "before-remove.sh : nothing rm: -rf $kept_notes/.late") ;;
+        # No session's safety depends on it: that it waits, for the order.
+        # Case: "that it waits no longer".
+        "before-remove.sh : "*" rm: -f $kept_notes/.behind/unit") ;;
+        # No session's safety depends on it: an earlier answer that stays can only keep it.
+        # Case: "what was said about it before".
+        "before-remove.sh : "*" rm: -f $kept_notes/unit") ;;
+        # No session's safety depends on it: the temporary folder stays.
+        # Case: "tidying up the temporary folder".
+        *": "*" rm: -rf $by".??????) ;;
+        # No session's safety depends on it: old temporary folders stay.
+        # Case: "tidying up old temporary folders".
+        "over.sh over: "*" find: "*" -maxdepth 1 -type d -name niwa-over."??????" -mmin +60 -exec rm -rf {} +") ;;
+        # No session's safety depends on it: old notes about passes stay.
+        # Case: "tidying up old notes about passes".
+        "over.sh over: "*" find: $pass_notes/ -type f -mtime +60 -exec rm -f {} +") ;;
+        # No session's safety depends on it: whether it was called finished, for the order.
+        # Case: "who was called finished, for the order".
+        "over.sh over: "*" find: $logs/anchor-$M/ctx/koto/decisions/ -type f ! -newer $pass_notes/pass -exec grep -lF finished:$W {} +") ;;
+        # No session's safety depends on it: what the last pass left, for the order.
+        # Case: "what the last pass left".
+        "over.sh over: "*" rm: -rf $pass_notes/missed $pass_notes/later $pass_notes/first $pass_notes/plain") ;;
+        # No session's safety depends on it: that it had its turn, for the order.
+        # Case: "that it had its turn".
+        "over.sh over: "*" rm: -f $pass_notes/first/unit") ;;
+        # No session's safety depends on it: its last answer, which can only keep it.
+        # Case: "its last answer".
+        "over.sh over: "*" rm: -f $pass_notes/answers/unit $pass_notes/called/unit") ;;
+        # No session's safety depends on it: that its look ended in time, for the order.
+        # Case: "that its look ended in time".
+        "over.sh over: "*" rm: -f $pass_notes/slow/unit") ;;
+        # No session's safety depends on it: when its last look began, for the order.
+        # Case: "when its last look began".
+        "over.sh over: "*" rm: -f $pass_notes/.began."*) ;;
         *) fail "says yes: $last (the call: $(cut -c1-200 "$work/call" | head -n 1))" ;;
         esac
         [ "$2" != before-remove.sh ] || {

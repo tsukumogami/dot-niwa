@@ -151,6 +151,11 @@ finish() {
   printf '%s\n' "$why"
   exit "$1"
 }
+# mv: the program of that name, and it fails if what $tmp/out held is still there. Some
+# lists have the same name for each session, run or repository. If a mv ended well and
+# moved nothing, the list of the one before would be taken for this one's. automatic.sh
+# relies on it too.
+mv() { command mv "$@" && { [ "$1" != "$tmp/out" ] || { [ ! -e "$tmp/out" ] && [ ! -L "$tmp/out" ]; }; }; }
 # note NAME TEXT: writes $state/NAME in one step, for two passes can run at once.
 note() { { printf '%s\n' "$2" >"$state/.$$" && mv -f "$state/.$$" "$state/$1"; } 2>/dev/null; }
 
@@ -323,17 +328,25 @@ whole_logs() {
 # logs_end: one look at them. Leaves whole, half or unread in $odd_logs.
 logs_end() {
   odd_logs=unread
+  # The last one read is this, which ends in a dot: without that dot, some may be missing.
+  logs_dot=$tmp/koto-end.state.jsonl
+  { printf . >"$logs_dot"; } 2>/dev/null || unsure "the temporary folder can't be written to"
   run find -L "$sessions/" -maxdepth 2 -type f -name 'koto-*.state.jsonl' -size +0 -print && mv "$tmp/out" "$tmp/logs" &&
     run wc -l "$tmp/logs" && read -r logs_n _ <"$tmp/out" || return 1
   case $logs_n in '' | *[!0-9]*) return 1 ;; esac
-  run find -L "$sessions/" -maxdepth 2 -type f -name 'koto-*.state.jsonl' -size +0 -exec tail -q -c 1 {} + || return 1
-  # As many line ends as logs, and nothing else.
-  while IFS= read -r logs_byte; do
+  run find -L "$sessions/" "$logs_dot" -maxdepth 2 -type f -name 'koto-*.state.jsonl' -size +0 -exec tail -q -c 1 {} + || return 1
+  # As many line ends as logs, and then the dot.
+  logs_last=
+  while IFS= read -r logs_byte || { logs_last=$logs_byte && false; }; do
     [ -z "$logs_byte" ] || break
     logs_n=$((logs_n - 1))
   done <"$tmp/out" || return 1
+  case $logs_byte in *.) ;; '') return 1 ;; esac
   odd_logs=half
-  [ -z "$logs_byte" ] && [ "$logs_n" -le 0 ] || return 1
+  [ "$logs_last" = . ] && [ "$logs_n" -le 0 ] || return 1
+  # More of them than a moment before: either answer may lack some.
+  odd_logs=unread
+  [ "$logs_n" = 0 ] || return 1
   odd_logs=whole
 }
 
@@ -515,10 +528,12 @@ never_starter() { ! never_named "$1" || unsure "$never names the session that st
 # --- What koto is asked, and in which store ---
 
 # half_line FILE...: one of these outputs of koto's says that a log ends in half a
-# line, or they can't be searched.
+# line, or they can't be searched. grep gets a line of our own as well, the last one. Only
+# exactly that line as its answer means that there's none in the FILEs.
 half_line() {
-  grep -E 'truncated final line|failed to parse last event line' "$@" >/dev/null 2>&1
-  [ $? != 1 ]
+  own_line='truncated final line'
+  grep_said=$(printf '%s\n' "$own_line" | grep -hE 'truncated final line|failed to parse last event line' "$@" - 2>&1)
+  [ "$grep_said" != "$own_line" ]
 }
 # run_koto ENVIRONMENT... koto ...: run, once the logs are known to be whole. A koto
 # that then still speaks of half a line has answered nothing, whatever its status.
@@ -637,6 +652,21 @@ jq_unread='def unread_parts($here): (if has("unread") then .unread else [] end)
 # made for that are read, never the wording of another.
 jq_owed='def nothing_owed: all(.waiting, .question, .next; IN(null, false, "", [], {})); '
 
+# lines_with OPTION PATTERN FILE: how many lines of FILE have PATTERN, in $out. OPTION is F
+# or E, for grep. grep searches a file of our own too, the last one, with one such line. Its
+# answer counts only if it found that one and had nothing to say: a "none" may be wrong.
+lines_with() {
+  { printf '%s\n' '"queue-operation"' '"type":"session_imported"' >"$tmp/counted"; } 2>/dev/null ||
+    unsure "the temporary folder can't be written to"
+  run grep "-c${1}h" "$2" "$3" "$tmp/counted" && silent || return 1
+  out=
+  ours=
+  more=
+  { IFS= read -r out && IFS= read -r ours && ! IFS= read -r more; } 2>/dev/null <"$tmp/out" &&
+    [ "$ours" = 1 ] && [ -z "$more" ] || return 1
+  case $out in '' | *[!0-9]*) return 1 ;; esac
+}
+
 # last_prompt ID: how the session's last turn ended, in $ended, when it did, in
 # $active, and the time of the last thing it was told, in $told. The end of the
 # transcript is enough: when the last prompt lies further back, $told is the
@@ -658,10 +688,15 @@ last_prompt() {
   [ -n "$found" ] || unsure "the session's transcript wasn't found"
   run tail -c 1048576 "$found" || unsure "the session's transcript can't be read"
   mv "$tmp/out" "$tmp/tail" || unsure "the session's transcript can't be read"
-  word wc -c "$tmp/tail" || unsure "the session's transcript can't be read"
+  # As much of it as there is: a full disk may have swallowed some, and tail ends well.
+  out=
+  more=
+  run wc -c "$tmp/tail" "$found" && { read -r out _ && read -r more _; } <"$tmp/out" || unsure "the session's transcript can't be read"
+  case $out:$more in :* | *: | *[!0-9:]*) unsure "the session's transcript can't be read" ;; esac
+  [ "$out" = "$more" ] || { [ "$out" = 1048576 ] && [ "$more" -gt "$out" ]; } || unsure "the session's transcript can't be read"
   # Only the first line may be half a one, where the end begins inside it.
   half=false
-  [ $((${out%%/*})) -lt 1048576 ] || half=true
+  [ "$out" -lt 1048576 ] || half=true
   # shellcheck disable=SC2016
   word jq -nRr --argjson half "$half" '
     def text: (.message.content | type) as $t
@@ -686,12 +721,12 @@ last_prompt() {
   told=${out##* }
   active=${out#* }
   active=${active% *}
-  # How many lines there are first: a search that failed can look like none.
-  run grep -cF '"queue-operation"' "$found" || [ "$rc" = 1 ] || unsure "the session's transcript can't be read"
-  line "$tmp/out" || unsure "the session's transcript can't be read"
+  # How many lines there are first: a search that failed can look like none. grep may also
+  # end well although it couldn't read all of a file, and then it says so.
+  lines_with F '"queue-operation"' "$found" || unsure "the session's transcript can't be read"
   waiting=$out
   [ "$waiting" != 0 ] || return 0
-  run grep -F '"queue-operation"' "$found" || unsure "the session's transcript can't be read"
+  run grep -F '"queue-operation"' "$found" && silent || unsure "the session's transcript can't be read"
   word jq -rs --argjson n "$waiting" 'if length != $n then error("odd") else . end | reduce (.[] | select(.type? == "queue-operation") | .operation) as $o (0;
       if $o == "enqueue" then . + 1 elif $o == "popAll" then 0
       elif $o == "dequeue" or $o == "remove" then ([. - 1, 0] | max) else error("odd") end)' "$tmp/out" ||
@@ -749,10 +784,8 @@ none_imported() {
   while IFS= read -r name && [ "$name" != . ]; do
     log=${KOTO_HOME:-$HOME/.koto}/sessions/$name/koto-$name.state.jsonl
     [ -f "$log" ] && [ ! -L "$log" ] || unsure "the log of this session's koto run $name can't be read"
-    # grep ends with 1 when it counts none, and then it still prints the 0.
-    run grep -cE '"type": ?"session_imported"|"kind": ?"imported"' "$log" || [ "$rc" = 1 ] ||
+    lines_with E '"type": ?"session_imported"|"kind": ?"imported"' "$log" ||
       unsure "the log of this session's koto run $name can't be read"
-    line "$tmp/out" || unsure "the log of this session's koto run $name can't be read"
     [ "$out" = 0 ] ||
       kept "one of its koto runs was brought here from another machine, so it's kept"
   done <"$tmp/run-names"
@@ -766,10 +799,11 @@ none_imported() {
 # never printed. What can't be read may name this session. Comes after
 # none_imported, which leaves this session's runs in $tmp/run-list.
 none_copied() {
-  # The file in $tmp comes last: without it, some may be missing.
+  # The file in $tmp comes last: without it, some may be missing. The slash behind the
+  # folder makes find fail if that's a link which points nowhere, here and further down.
   end=$tmp/imported-from.end
   { true >"$end"; } 2>/dev/null || unsure "the temporary folder can't be written to"
-  run find -L "${KOTO_HOME:-$HOME/.koto}/sessions" "$end" -maxdepth 4 \
+  run find -L "${KOTO_HOME:-$HOME/.koto}/sessions/" "$end" -maxdepth 4 \
     \( -path '*/ctx/koto/imported-from' -o -name imported-from.end \) -print || {
     IFS= read -r why 2>/dev/null <"$tmp/err" || why=
     n=0
@@ -794,8 +828,7 @@ none_copied() {
     unsure "it can't be read which koto runs are copies of others"
   }
   [ "$out" = no ] || kept "a koto run is a copy of one of its runs, so it's kept"
-  # A copy that kept the name took the run's place, so koto's list no longer has
-  # the run here. The folder it came from still says so.
+  # The folder that a copy came from says so too.
   word real_path "$inst" || unsure "its instance can't be opened"
   real_inst=$out
   bad=0
@@ -827,9 +860,9 @@ came_from_here() {
   log=$1/koto-${1##*/}.state.jsonl
   why="can't read $log"
   [ -f "$log" ] && [ ! -L "$log" ] || return 1
-  word grep -cE '"type": ?"session_imported"' "$log" || return 1
+  word grep -cE '"type": ?"session_imported"' "$log" && silent || return 1
   n=$out
-  run grep -E '"type": ?"session_imported"' "$log" || return 1
+  run grep -E '"type": ?"session_imported"' "$log" && silent || return 1
   mv "$tmp/out" "$tmp/imports" || return 1
   # The folders, and a dot after the last one: without it, some may be missing.
   # shellcheck disable=SC2016
@@ -856,7 +889,9 @@ came_from_here() {
 # session. Comes after none_imported, which leaves the names of the runs in the
 # instance in $tmp/run-names.
 none_elsewhere() {
-  for f in "${KOTO_HOME:-$HOME/.koto}"/sessions/*/ctx/koto/links/held-by/; do
+  for f in "${KOTO_HOME:-$HOME/.koto}"/sessions/*/; do
+    [ -d "$f" ] || unsure "it can't be read which session holds a koto run"
+    f=${f}ctx/koto/links/held-by/
     [ -d "$f" ] || continue
     [ -r "$f" ] && [ -x "$f" ] || unsure "it can't be read which session holds a koto run"
     [ -e "${f}anchor-$1" ] || [ -L "${f}anchor-$1" ] || continue
@@ -971,9 +1006,17 @@ waits_now() {
 #
 # messages_of ID: how long the session's transcripts are, in $there. They only grow.
 messages_of() {
-  run wc -c "$HOME"/.claude/projects/*/"$1.jsonl" || unsure "the session's transcript can't be read"
+  set -- "$HOME"/.claude/projects/*/"$1.jsonl"
+  run wc -c "$@" || unsure "the session's transcript can't be read"
   there=
-  while read -r out; do there="$there$out/"; done <"$tmp/out"
+  n=0
+  while read -r out; do
+    there="$there$out/"
+    n=$((n + 1))
+  done <"$tmp/out"
+  # A line for each, and one more with the sum if there are several.
+  [ $# = 1 ] || n=$((n - 1))
+  [ "$n" = $# ] || unsure "the session's transcript can't be read"
 }
 # words_of STARTER: the names of its records, in $there, and of every record that's
 # aimed at another one. koto never changes a record. To ask to keep the session adds one
@@ -1092,6 +1135,9 @@ asked_to_keep() {
   kept "the session that started it put it on its keep list at $1 UTC and is gone since, so a person has to clean it up"
 }
 
+# requests_there: the folder of koto's requests is there and can be searched.
+requests_there() { [ -d "$requests" ] && [ -r "$requests" ] && [ -x "$requests" ]; }
+
 # request_closed ID: every koto request the session worked on is closed as
 # resolved, and the session's parts in it ended with finished work. koto keeps
 # requests on this machine only.
@@ -1110,19 +1156,21 @@ request_closed() {
   [ -r "${requests%/*}" ] && [ -x "${requests%/*}" ] || unsure "koto's folder can't be read"
   [ -e "$requests" ] || [ -L "$requests" ] || return 1
   # It says for each file how many lines name the session. A list that lacks a
-  # file could hide an open request.
-  run grep -rcF --include=request.jsonl -- "$1" "$requests"
-  found=$?
-  # macOS's grep can end with 0 although it couldn't read one of the files.
-  [ ! -s "$tmp/err" ] || unsure "koto's requests can't be searched"
-  case $found in 0 | 1) ;; *) unsure "koto's requests can't be searched" ;; esac
+  # file could hide an open request. The last file is our own, and names it once.
+  { printf '%s\n' "$1" >"$tmp/request.jsonl"; } 2>/dev/null || unsure "the temporary folder can't be written to"
+  # macOS's grep can end with 0 although it couldn't read one of the files. With --include
+  # it also passes over a folder that isn't there, or a link that points nowhere, without a
+  # word. So the folder has to be there before the search and after it.
+  requests_there && run grep -rcF --include=request.jsonl -- "$1" "$requests" "$tmp/request.jsonl" && silent && requests_there ||
+    unsure "koto's requests can't be searched"
   mv "$tmp/out" "$tmp/counts" || unsure "koto's requests can't be searched"
   id=$1
   set -- "$requests"/*/request.jsonl
   [ -e "$1" ] || [ -L "$1" ] || shift
   # First how many name it, then which.
   # shellcheck disable=SC2016
-  run jq -Rrs --argjson n "$#" 'if . == "" then [] elif endswith("\n") then .[:-1] | split("\n") else error("odd") end
+  run jq -Rrs --argjson n "$#" --arg ours "$tmp/request.jsonl:1" 'if endswith("\n") then .[:-1] | split("\n") else error("odd") end
+    | if .[-1] == $ours then .[:-1] else error("odd") end
     | if length != $n or any(.[]; test("/request\\.jsonl:[0-9]+$") | not) then error("odd") else . end
     | [.[] | select(endswith(":0") | not) | sub(":[0-9]+$"; "")] | length, .[]' "$tmp/counts" ||
     unsure "koto's requests can't be searched"
@@ -1394,12 +1442,17 @@ questions() {
   run jq -Rrn --arg id "$1" "$jq_plain"'([inputs | select(. != "" and . != ".") | split(".")[0] | plain | "\"\(.)", ":\(.)"] | unique[]), $id' \
     "$tmp/run-names" && mv "$tmp/out" "$tmp/sought" || unsure "koto's list of this session's runs can't be read"
   # The first grep finds what names it or may be for a run of its, and the second those
-  # without the brace at their end; both find $end. grep ends with 1 when it finds nothing
-  # in some of the files, and with more when it couldn't read or write something.
+  # without the brace at their end; both find $end. When there are many files, find starts
+  # each of them several times. So every start gets $end too, as its last file, and fails
+  # if that isn't the end of its answer. With -L, grep may end with 1 although it found some,
+  # and with more when it couldn't read or write something. What it finds is written by the
+  # shell: grep may end well although a full disk swallowed it.
   # shellcheck disable=SC2016
-  run find -L "$sessions" "$end" -maxdepth 5 \( -path '*/ctx/koto/decisions/[0-9]*[0-9]' -o -path '*/ctx/koto/decisions/[0-9]*.json' -o -name decisions.end \) \
-    -exec sh -c 'grep -lF -f "$0" "$@" || [ $? = 1 ]' "$tmp/sought" {} + \
-    -exec sh -c 'grep -LE "$0" "$@" || [ $? = 1 ]' '\}[[:space:]]*$' {} + &&
+  run find -L "$sessions/" "$end" -maxdepth 5 \( -path '*/ctx/koto/decisions/[0-9]*[0-9]' -o -path '*/ctx/koto/decisions/[0-9]*.json' -o -name decisions.end \) \
+    -exec sh -c 'end=$1; shift; l=$(grep -lF -f "$0" "$@" "$end") || [ $? = 1 ] || exit
+      case $l in *"$end") printf %s "${l%"$end"}" ;; *) exit 1 ;; esac' "$tmp/sought" "$end" {} + \
+    -exec sh -c 'end=$1; shift; l=$(grep -LE "$0" "$@" "$end") || [ $? = 1 ] || exit
+      case $l in *"$end") printf %s "${l%"$end"}" ;; *) exit 1 ;; esac' '\}[[:space:]]*$' "$end" {} + &&
     [ ! -s "$tmp/err" ] && found_all 2 || unsure "koto's runs can't all be searched for its questions"
   id=$1
   name=anchor-$id
@@ -1496,7 +1549,7 @@ sent_in() {
 gone_runs() {
   what="koto can't say whether a koto run that asked the owner something is gone"
   slow="$what: that took longer than $limit seconds"
-  run find -L "$sessions" "$end" -maxdepth 6 \( -path '*/ctx/koto/aimed/*/[0-9]*[0-9]' -o -path '*/ctx/koto/aimed/*/[0-9]*.json' \
+  run find -L "$sessions/" "$end" -maxdepth 6 \( -path '*/ctx/koto/aimed/*/[0-9]*[0-9]' -o -path '*/ctx/koto/aimed/*/[0-9]*.json' \
     -o -path '*/ctx/koto/copies/*' ! -type d ! -name '*.lock' -o -name decisions.end \) -print &&
     [ ! -s "$tmp/err" ] && found_all 1 || unsure "$what"
   if [ ! -s "$tmp/list" ]; then
@@ -1598,8 +1651,10 @@ in_transcripts() {
   for f in "$HOME"/.claude/projects/*/"$asker"; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     [ -d "$f" ] && [ ! -L "$f" ] || unsure "$what"
-    # grep would pass over anything else in there.
-    run find "$f" ! -type f ! -type d -print && [ ! -s "$tmp/out" ] && [ ! -s "$tmp/err" ] || unsure "$what"
+    # grep would pass over anything else in there. Only the file that's always found may be
+    # in the answer.
+    run find "$f" "$last_one" \( ! -type f ! -type d -o -path "$last_one" \) -print && line "$tmp/out" &&
+      [ "$out" = "$last_one" ] && [ ! -s "$tmp/err" ] || unsure "$what"
     set -- "$@" "$f"
   done
   # What to look for, in a file. The last file searched always has the last text, so
@@ -1632,7 +1687,9 @@ showable() {
 starter_runs() {
   { true >"$tmp/held" && true >"$tmp/beside" && true >"$tmp/mine"; } 2>/dev/null || unsure "the temporary folder can't be written to"
   [ -z "$dispatcher" ] || printf '%s\n' "$dispatcher" >"$tmp/held" || unsure "the temporary folder can't be written to"
-  for f in "$sessions"/*/ctx/koto/links/held-by/; do
+  for f in "$sessions"/*/; do
+    [ -d "$f" ] || unsure "it can't be read which session holds a koto run"
+    f=${f}ctx/koto/links/held-by/
     [ -d "$f" ] || continue
     [ -r "$f" ] && [ -x "$f" ] || unsure "it can't be read which session holds a koto run"
     name=${f%/ctx/koto/links/held-by/}
@@ -2283,11 +2340,14 @@ started_none() {
     looked=$((looked + 1))
     [ "$looked" != 0 ] || continue
     unit_of=
-    IFS= read -r unit_of
+    IFS= read -r unit_of || unsure "it isn't known what became of a session that it started"
     [ -n "$c" ] && [ -n "$unit_of" ] || unsure "it isn't known what became of a session that it started"
     ran=
+    # The shell cuts it off itself, so nothing that an earlier write left over gets in between.
+    short=${c%"${c#????????}"}
+    [ "${#short}" = 8 ] || unsure "it isn't known what became of a session that it started"
     for f in "$HOME"/.claude/projects/*/"$c.jsonl"; do [ ! -f "$f" ] || ran=yes; done
-    for f in ".niwa/sessions/$c.json" "$unit_of" "$HOME/.claude/jobs/$(printf '%.8s' "$c")"; do
+    for f in ".niwa/sessions/$c.json" "$unit_of" "$HOME/.claude/jobs/$short"; do
       if [ -e "$f" ] || [ -L "$f" ]; then ran=; fi
     done
     [ -n "$ran" ] || unsure "it isn't known what became of a session that it started"
