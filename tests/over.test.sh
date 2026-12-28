@@ -5,17 +5,17 @@
 # docs/finished-sessions.md says what they do.
 #
 #   bash tests/over.test.sh [folder with the scripts]
-#   bash tests/over.test.sh <folder with the scripts> part <1 or 2>
+#   bash tests/over.test.sh <folder with the scripts> part <1 to 4>
 #   bash tests/over.test.sh <folder with the scripts> sweep
 #   bash tests/over.test.sh <folder with the scripts> koto <a real koto>
 #
 # Every case starts from the same finished session, which over.sh calls over,
 # and changes one fact. koto and gh are stand-ins, the home folder and
 # the workspace are temporary, and nothing outside them is read or written.
-# Runs everything under sh, and again under bash when sh is another shell.
-# Part 1 is everything under sh, and part 2 everything under the other shell. The
-# last line of each gives the number of its cases and a sum over their names, and
-# tests/over-parts.sh compares the two.
+# Part 1 is the first half of the cases under sh, and part 2 the same half under a second
+# shell: bash, or dash where sh is bash. Parts 3 and 4 are the second half. The last line
+# of each gives the number of its cases and a sum over their names. Without a part, all
+# four run one after another, and tests/over-parts.sh compares them.
 # Needs jq and git.
 #
 # Most cases run on a copy of over.sh in which one line is changed: looks that have three
@@ -39,6 +39,18 @@ done
 work=$(mktemp -d) || { echo "no temporary folder could be made" >&2; exit 1; }
 work=$(cd "$work" && pwd -P) || { echo "no temporary folder could be made" >&2; exit 1; }
 trap 'chmod -R u+rwx "$work" 2>/dev/null; rm -rf "$work"' EXIT
+
+# Without a part. Each part is a process of its own, and so is what compares them, so no
+# case can change a name that decides here what runs.
+if [ $# -lt 2 ]; then
+  lines=()
+  for n in 1 2 3 4; do
+    "$BASH" "$0" "$scripts" part "$n" | tee "$work/said"
+    lines+=("$(tail -n 1 "$work/said")")
+  done
+  "$BASH" "$(dirname "$0")/over-parts.sh" "${lines[@]}"
+  exit
+fi
 
 fails=0
 cases=0
@@ -821,7 +833,84 @@ all_set() {
   fail "$(sort -u "$work/unknown" | head -n 20)"
 }
 
-suite() {
+# What both halves of the cases use.
+# locked: the session's own files, out of reach. A stand-in notes each program
+# that is given one of them.
+locked() {
+  aged=
+  [ "$(id -u)" = 0 ] || chmod 000 "$script" "$inst/public" "$home/.claude/jobs/11111111"
+  rm -rf "$work/min"
+  mkdir "$work/min"
+  # Not rm: it reads nothing, and it may be a wrapper that looks for the next
+  # rm on PATH, which would be this stand-in again.
+  cp -R "$tools/rm" "$work/min/rm"
+  for p in "$tools"/* "$stand"/*; do
+    [ "${p##*/}" != rm ] || continue
+    printf '#!/bin/sh\ncase "$*" in *"%s"* | *"%s"* | *"%s"*) echo "%s $*" >>"%s" ;; esac\nexec "%s" "$@"\n' \
+      "$script" "$inst/public" "$home/.claude/jobs/11111111" "${p##*/}" "$work/case/opened" "$p" | standin "$work/min/${p##*/}"
+  done
+  path=$work/min
+}
+# queue TIME WHAT: its transcript says that a message was put in the queue, or taken out.
+queue() { line queue-operation "$1" "{operation: \"$2\"}" >>"$script"; }
+# by FIELD NAME: the request says that this run opened it, or answers for it.
+by() { edit "$fake/request" ".$1 = \"$2\""; }
+# one_run ROUTE: it has the run r1, and ROUTE says that its work is finished.
+one_run() {
+  cat "$fake/word" >"$work/word"
+  auto
+  case $1 in
+  word) cat "$work/word" >"$fake/word" ;;
+  request) request closed ;;
+  esac
+}
+# copy NAME RUN [FOLDER...]: a koto run by that name, which says that it's a
+# copy of RUN, imported from each of these folders in turn.
+copy() {
+  from=$home/.koto/sessions/$1/ctx/koto/imported-from
+  copylog=$home/.koto/sessions/$1/koto-$1.state.jsonl
+  mkdir -p "${from%/*}"
+  printf '{"from_session":"%s","from_session_id":"0000"}' "$2" >"$from"
+  shift 2
+  [ $# -gt 0 ] || set -- /elsewhere
+  echo '{"workflow":"a copy"}' >"$copylog"
+  for at in "$@"; do jq -nc --arg w "$at" '{type: "session_imported", payload: {from_workspace: $w, from_session: "q"}}' >>"$copylog"; done
+  echo "$later_branch" >>"$copylog"
+}
+# another FILTER: a second run, r2, changed by FILTER, in the same folder.
+another() { edit "$fake/runs" ".sessions += [.sessions[1] | .id = \"r2\" | $1]"; }
+# waits_for WHAT: its last run's result names its pull request, 5, and waits.
+waits_for() { runlog r1 ci_monitor "done" "{\"pr\": \"https://github.com/example/alpha/pull/5\", \"waiting\": \"$1\"}"; }
+# on_branch RUN BRANCH: what koto notes of a run's branch.
+on_branch() {
+  jq -nc --arg b "$2" '{type: "variable_captured", payload: {key: "BRANCH", value: $b}}, {type: "variable_captured", payload: {key: "OTHER", value: "x"}}' \
+    >>"$home/.koto/sessions/$1/koto-$1.state.jsonl"
+}
+# An earlier run in the same folder. first STATE RESULT [BRANCH]: r2 ended so.
+first() {
+  another ".state = \"$1\" | .finished_at = \"2026-01-02T10:10:00Z\""
+  runlog r2 ci_monitor "$1" "$2"
+  [ -z "${3-}" ] || on_branch r2 "$3"
+}
+# for_both: each half starts with it, because some cases give these names to something else.
+for_both() {
+  child='jq -nc --arg w "$W" --arg c "$C" "{session_id: \$c, instance: \"other\", parent_session: {id: \$w, source: \"observed\"}}" >"$root/.niwa-lineage/$C.json"; '
+  ran='echo "{}" >"$home/.claude/projects/p/$C.jsonl"; '
+  mine='{ request closed; edit "$fake/runs" ".sessions += [{id: \"r1\"}]"; runlog r1 x "done" "{}"; }'
+  soon="$not its files changed in the last 10 minutes; it stays so that a scheduled copy of them can finish"
+  imported='{"type":"session_imported","payload":{"from_workspace":"/elsewhere"}}'
+  later_branch='{"type":"variable_captured","payload":{"key":"BRANCH","value":"later"}}'
+  copied="kept: a koto run is a copy of one of its runs, so it's kept"
+  did="finished: its koto runs ended, and its pull request was merged"
+  five=https://github.com/example/alpha/pull/5
+  named="$not everything else is met; its koto request was never closed, so it's only named now and goes at the next pass"
+  t1=2026-01-02T11:30:00.5Z # before the word
+  t2=2026-01-02T13:00:00.5Z # after it
+}
+
+# The cases, in two halves. Neither needs that the other ran before.
+first_half() {
+  for_both
   name="no script calls a koto command that deletes or ends something"
   counted
   ! grep -vhE '^ *#' "$scripts"/*.sh | grep -E 'cleanup|[^-]prune|cancel' || fail "see above"
@@ -1147,23 +1236,6 @@ suite() {
   expect 0 "finished:"
   # Nothing of a kept session is opened, in any mode: its transcript, its job
   # folder and its instance can't be read here, and nothing else notices.
-  # locked: the session's own files, out of reach. A stand-in notes each program
-  # that is given one of them.
-  locked() {
-    aged=
-    [ "$(id -u)" = 0 ] || chmod 000 "$script" "$inst/public" "$home/.claude/jobs/11111111"
-    rm -rf "$work/min"
-    mkdir "$work/min"
-    # Not rm: it reads nothing, and it may be a wrapper that looks for the next
-    # rm on PATH, which would be this stand-in again.
-    cp -R "$tools/rm" "$work/min/rm"
-    for p in "$tools"/* "$stand"/*; do
-      [ "${p##*/}" != rm ] || continue
-      printf '#!/bin/sh\ncase "$*" in *"%s"* | *"%s"* | *"%s"*) echo "%s $*" >>"%s" ;; esac\nexec "%s" "$@"\n' \
-        "$script" "$inst/public" "$home/.claude/jobs/11111111" "${p##*/}" "$work/case/opened" "$p" | standin "$work/min/${p##*/}"
-    done
-    path=$work/min
-  }
   for m in over late last full automatic; do
     for sw in on off; do
       case $m:$sw in over:off | late:off | last:off) continue ;; esac
@@ -1229,8 +1301,6 @@ suite() {
   over "an odd one on record" 2 "$unsure" 'edit "$sess" ".parent_session_id = \"someone\""'
   over "another role" 2 "$unsure" 'edit "$launch" ".dispatch_role = \"config-edit\""'
   over "another role in the session's record" 2 "$unsure" 'edit "$sess" ".dispatch_role = \"config-edit\""'
-  child='jq -nc --arg w "$W" --arg c "$C" "{session_id: \$c, instance: \"other\", parent_session: {id: \$w, source: \"observed\"}}" >"$root/.niwa-lineage/$C.json"; '
-  ran='echo "{}" >"$home/.claude/projects/p/$C.jsonl"; '
   for m in over late last; do
     mode_case "$m" "it started a session that's gone" 0 "finished:" "$child$ran"
     # One that was sent to another machine never ran here.
@@ -1300,7 +1370,6 @@ suite() {
       "line user 2026-01-02T12:30:00.000Z \"{isMeta: true, $label, message: {content: \\\"one more thing\\\"}}\" >>\"\$script\"
        line assistant 2026-01-02T12:40:00.000Z '{message: {stop_reason: \"end_turn\"}}' >>\"\$script\""
   done
-  queue() { line queue-operation "$1" "{operation: \"$2\"}" >>"$script"; }
   over "a message still waiting when the session stopped" 2 "$not a message to it was still waiting" 'queue 2026-01-02T12:30:00.000Z enqueue'
   over "a message still waiting, though it's older than the word" 2 "$not a message to it was still waiting" 'queue 2026-01-02T11:10:00.000Z enqueue'
   over "two messages, and one was still waiting" 2 "$not a message to it was still waiting" \
@@ -1429,8 +1498,6 @@ EOF
   over "a request it gave up" 2 "$not" 'request closed ".legs.work.disposition = \"abandoned\""'
   over "a refused result" 2 "$not" 'request closed ".legs.work.result_source = \"refused\""'
   # --- Whose word a closed request is ---
-  # by FIELD NAME: the request says that this run opened it, or answers for it.
-  by() { edit "$fake/request" ".$1 = \"$2\""; }
   # closer NAME: whoever closed it gave this name.
   closer() { edit_lines "$home/.koto/requests/r1/request.jsonl" "if .type == \"request.closed\" then .payload = {disposition: \"all_resolved\", issued_by: \"$1\"} else . end"; }
   edit_lines() { jq -c "$2" "$1" >"$work/lines" && cat "$work/lines" >"$1"; }
@@ -1441,7 +1508,6 @@ EOF
     jq -c --arg i "$C" '.session_id = $i' "$root/.niwa-lineage/$D.json" >"$root/.niwa-lineage/$C.json"
     ids="$W $C"
   }
-  mine='{ request closed; edit "$fake/runs" ".sessions += [{id: \"r1\"}]"; runlog r1 x "done" "{}"; }'
   itself="its koto request itself, and nobody else called it finished"
   for m in over late last; do
     mode_case "$m" "its manager opened the request and closed it" 0 "finished: its koto request is closed" "$mine"
@@ -1763,7 +1829,6 @@ $oldest"'
   done
 
   # --- Its files must have been unchanged for ten minutes ---
-  soon="$not its files changed in the last 10 minutes; it stays so that a scheduled copy of them can finish"
   for m in over late; do
     for f in state timeline sess; do
       mode_case "$m" "its $f changed just under ten minutes ago" 2 "$soon" 'ago 590 "${!f}"'
@@ -1842,31 +1907,6 @@ $oldest"'
   late "a mount in the instance with an empty name" 2 "$below instance at $inst/" 'mounted "$inst/"'
 
   # --- A koto run that was brought here from another machine ---
-  # brought ROUTE: its run r1 was, and ROUTE says that its work is finished.
-  imported='{"type":"session_imported","payload":{"from_workspace":"/elsewhere"}}'
-  one_run() {
-    cat "$fake/word" >"$work/word"
-    auto
-    case $1 in
-    word) cat "$work/word" >"$fake/word" ;;
-    request) request closed ;;
-    esac
-  }
-  # copy NAME RUN [FOLDER...]: a koto run by that name, which says that it's a
-  # copy of RUN, imported from each of these folders in turn.
-  copy() {
-    from=$home/.koto/sessions/$1/ctx/koto/imported-from
-    copylog=$home/.koto/sessions/$1/koto-$1.state.jsonl
-    mkdir -p "${from%/*}"
-    printf '{"from_session":"%s","from_session_id":"0000"}' "$2" >"$from"
-    shift 2
-    [ $# -gt 0 ] || set -- /elsewhere
-    echo '{"workflow":"a copy"}' >"$copylog"
-    for at in "$@"; do jq -nc --arg w "$at" '{type: "session_imported", payload: {from_workspace: $w, from_session: "q"}}' >>"$copylog"; done
-    echo "$later" >>"$copylog"
-  }
-  later='{"type":"variable_captured","payload":{"key":"BRANCH","value":"later"}}'
-  copied="kept: a koto run is a copy of one of its runs, so it's kept"
   brought="kept: one of its koto runs was brought here from another machine, so it's kept"
   for m in over late last; do
     for route in word request auto; do
@@ -1891,7 +1931,7 @@ $oldest"'
       mode_case "$m" "a run that a copy with other spaces names: $route" 2 "$copied" \
         "one_run $route; copy other r1; "'jq . "$from" >"$work/from"; cat "$work/from" >"$from"'
       mode_case "$m" "an earlier run that another one is a copy of: $route" 2 "$copied" \
-        "one_run $route; "'edit "$fake/runs" ".sessions = [.sessions[0], .sessions[1] + {id: \"r2\", finished_at: \"2026-01-02T10:10:00Z\"}, .sessions[1]]"; echo "$later" >>"$log"; runlog r2 x "done" "{}"; echo "$later" >>"$log"; copy other r2'
+        "one_run $route; "'edit "$fake/runs" ".sessions = [.sessions[0], .sessions[1] + {id: \"r2\", finished_at: \"2026-01-02T10:10:00Z\"}, .sessions[1]]"; echo "$later_branch" >>"$log"; runlog r2 x "done" "{}"; echo "$later_branch" >>"$log"; copy other r2'
       mode_case "$m" "an anchor that another one is a copy of: $route" 2 "$copied" "one_run $route; copy other anchor-x"
       mode_case "$m" "one of three copies names its run: $route" 2 "$copied" "one_run $route; copy a q1; copy b r1; copy c q2"
       mode_case "$m" "copies of other runs only: $route" 0 "finished:" "one_run $route; copy a q1; copy b q2"
@@ -1957,13 +1997,8 @@ $oldest"'
   done
 
   # --- automatic.sh: nobody's word, but its koto runs ended and its work was merged ---
-  # another FILTER: a second run, r2, changed by FILTER, in the same folder.
-  another() { edit "$fake/runs" ".sessions += [.sessions[1] | .id = \"r2\" | $1]"; }
   soon() { hours 0; }
-  # waits_for WHAT: its last run's result names its pull request, 5, and waits.
-  waits_for() { runlog r1 ci_monitor "done" "{\"pr\": \"https://github.com/example/alpha/pull/5\", \"waiting\": \"$1\"}"; }
   owed="$not the result of its koto run r1 names something that's still to be done"
-  did="finished: its koto runs ended, and its pull request was merged"
   for m in over late; do
     mode_case "$m" "automatic: a run that ended as done" 0 "$did" auto
     mode_case "$m" "automatic: a run that ended as done_blocked" 0 "$did" blocked
@@ -1997,17 +2032,6 @@ $oldest"'
     mode_case "$m" "automatic: no run" 2 "$not nobody has recorded its work as finished, and" 'auto; edit "$fake/runs" "del(.sessions[1])"'
     mode_case "$m" "automatic: a run without a pull request" 2 "$not its last koto run opened no" \
       'auto; runlog r1 ci_monitor "done" "{\"pr\": \"\"}"'
-    # An earlier run in the same folder. first STATE RESULT [BRANCH]: r2 ended so.
-    # on_branch RUN BRANCH: what koto notes of a run's branch.
-    on_branch() {
-      jq -nc --arg b "$2" '{type: "variable_captured", payload: {key: "BRANCH", value: $b}}, {type: "variable_captured", payload: {key: "OTHER", value: "x"}}' \
-        >>"$home/.koto/sessions/$1/koto-$1.state.jsonl"
-    }
-    first() {
-      another ".state = \"$1\" | .finished_at = \"2026-01-02T10:10:00Z\""
-      runlog r2 ci_monitor "$1" "$2"
-      [ -z "${3-}" ] || on_branch r2 "$3"
-    }
     for e in done_blocked done_cancelled done_error; do
       mode_case "$m" "automatic: an earlier run, $e, and koto knows no branch" 2 "$unsure koto didn't record the branch of its earlier run r2, which ended as $e" \
         "auto; on_branch r1 later; first $e '{}'"
@@ -2086,7 +2110,6 @@ $oldest"'
         'auto; runlog r1 ci_monitor "done" "{\"pr\": \"https://github.com/example/alpha/pull/5\", \"'$owes'\": \"\"}"'
     done
     # It only waited for a person to merge its own pull request.
-    five=https://github.com/example/alpha/pull/5
     mode_case "$m" "automatic: waited for the merge" 0 "$did" "auto; waits_for $five:human"
     mode_case "$m" "automatic: waited for the merge, written twice" 0 "$did" "auto; waits_for $five:human,$five:human"
     mode_case "$m" "automatic: blocked, and waited for the merge" 0 "$did" \
@@ -2161,7 +2184,6 @@ $oldest"'
       'request open; sed "s/2026-01-02T11:00:00Z/$(hours 23)/" "$home/.koto/requests/r1/request.jsonl" >"$work/new"; cat "$work/new" >"$home/.koto/requests/r1/request.jsonl"; auto'
     mode_case "$m" "automatic: an open request, and no pull request" 2 "$not its last koto run opened no" 'request open; auto; runlog r1 ci_monitor "done" "{}"'
   done
-  named="$not everything else is met; its koto request was never closed, so it's only named now and goes at the next pass"
   over "automatic: an open request it answered" 0 "$did; its koto request was never closed" 'request open; auto'
   # Its words may say that something is owed. Nothing here reads them.
   over "automatic: an open request, and a clause is owed by its words" 0 "$did" \
@@ -2329,8 +2351,6 @@ $oldest"'
   unconfirmed="$not nobody confirmed"
   open="$not a question it asked is still open"
   away="kept: a koto run of its, or of the session that started it, was continued on another machine"
-  t1=2026-01-02T11:30:00.5Z # before the word
-  t2=2026-01-02T13:00:00.5Z # after it
   for m in over late last full; do
     # A question of the session's own, in its anchor, in a run of its own, or in a
     # run outside its instance.
@@ -2826,6 +2846,55 @@ EOT
   late "the shared store is cut off after the first look" 2 "$unsure koto can't say which session started this one" "asks \"\$O\"; answers $t1; word_says 000000000009; $its_end"
   late "the same without a question" 0 "finished:" "$its_end"
 
+  # --- This test without a part ---
+  # small STATUS LAST TEXT: the test with two made-up cases in each half, which take names
+  # that some real cases take too, and then TEXT. In each of them the shell that would run
+  # the scripts writes down itself which one it is.
+  small() {
+    local ended end
+    counted
+    mkdir -p "$work/small"
+    : >"$work/small/ran"
+    cat >"$work/small/half" <<'EOF'
+  for n in 1 2; do
+    name="${FUNCNAME[0]}, case $n"
+    counted
+    "$shell" -c 'if [ -n "${BASH_VERSION-}" ]; then echo "$0 bash"; else echo "$0 other"; fi' "${FUNCNAME[0]}" >>"$RAN"
+  done
+  part="exit 1"
+  for other in x ""; do :; done
+EOF
+    printf '%s\n' "$3" '  half_ended=$shell' >>"$work/small/half"
+    awk -v half="$work/small/half" '
+      /^[a-z]+_half\(\) \{$/ { print; while ((getline line <half) > 0) print line; close(half); inside = 1 }
+      inside && /^}$/ { inside = 0 }
+      ! inside' "$0" >"$work/small/over.test.sh"
+    cp "$(dirname "$0")/over-parts.sh" "$work/small/over-parts.sh"
+    RAN=$work/small/ran "$BASH" "$work/small/over.test.sh" "$scripts" >"$work/small/out" 2>&1
+    ended=$?
+    end=$(tail -n 1 "$work/small/out")
+    [ "$ended" = "$1" ] && [[ $end == $2* ]] || fail "exit $ended: $end"
+  }
+  name="without a part: every case runs once under each of two shells"
+  small 0 "All four parts passed, with the same cases under both shells" ""
+  # The numbers stand here, and come from nothing that chooses a shell.
+  counts=$(sort "$work/small/ran" | uniq -c | tr -s ' \n' ' ')
+  [ "$counts" = " 2 first_half bash 2 first_half other 2 second_half bash 2 second_half other " ] || fail "ran:$counts"
+  name="without a part: one is killed"
+  small 1 "FAIL: part 3 didn't pass" '[ "${FUNCNAME[0]} $shell" != "second_half sh" ] || kill -TERM $$'
+  name="without a part: one ends before its last line, and says that all is well"
+  small 1 "FAIL: part 3 didn't pass" '[ "${FUNCNAME[0]} $shell" != "second_half sh" ] || exit 0'
+  name="without a part: one shell runs a case that the other doesn't"
+  small 1 "FAIL: the shells didn't run the same cases in the first half" '[ "$shell" = sh ] || { name="one more" && counted; }'
+  name="without a part: a case ends its half early"
+  small 1 "FAIL: part 1 didn't pass" 'run_part=9'
+  name="without a part: a case leaves another shell behind"
+  small 1 "FAIL: part 4 didn't pass" '[ "${FUNCNAME[0]}" != second_half ] || shell=sh'
+  half_ended=$shell
+}
+
+second_half() {
+  for_both
   # --- A koto log that ends in half a line ---
 
   half="$unsure one of koto's logs on this machine ends in half a line"
@@ -7382,6 +7451,7 @@ END
         "$q; rm -r \"\$home/.koto/sessions/$long\"; echo '{\"code\": \"decision_not_found\"}' >\"\$history\"; echo 2 >\"\$history.rc\""
     done
   done
+  half_ended=$shell
 }
 
 # without TOOL: a PATH that lacks it.
@@ -8199,40 +8269,51 @@ if [ "${2-}" = koto ]; then
   echo "PASS: $cases cases with $("$koto" version)"
   exit 0
 fi
-part=all
-[ "${2-}" != part ] || part=${3-}
-case $part in all | 1 | 2) ;; *) echo "FAIL: there's no part $part" && exit 1 ;; esac
-case ${2-} in '' | part) ;; *) echo "FAIL: $2 isn't something that this test does" && exit 1 ;; esac
+# Read-only, and with names of their own: some cases call something else part or other.
+run_part=${3-}
+readonly run_part
+[ "$2" = part ] || { echo "FAIL: $2 isn't something that this test does" && exit 1; }
+case $run_part in 1 | 2 | 3 | 4) ;; *) echo "FAIL: there's no part $run_part" && exit 1 ;; esac
 if [ -z "$(sh -c 'echo "${BASH_VERSION-}"')" ]; then
-  other=$(command -v bash)
+  second_shell=$(command -v bash)
 else
   # macOS: its sh is bash, and dash comes with it.
-  other=/bin/dash
+  second_shell=/bin/dash
 fi
-[ "$part" != 2 ] || [ -x "$other" ] || {
-  echo "FAIL: there's no other shell than sh"
-  exit 1
-}
+readonly second_shell
+case $run_part in
+2 | 4)
+  [ -x "$second_shell" ] || {
+    echo "FAIL: there's no other shell than sh"
+    exit 1
+  }
+  ;;
+esac
 : >"$work/list"
 # A second helper by the same name would take the place of the first without a word.
 name="no case has a helper that's called like one of all cases"
 counted
-twice=$(awk '{ n = $1; sub(/\(\).*/, "", n) } /^if / { inside = 0 } /^[a-z_]+\(\)/ { if (n in all) print n; all[n] = 1; inside = n == "suite" }
+twice=$(awk '{ n = $1; sub(/\(\).*/, "", n) } /^if / { inside = 0 } /^[a-z_]+\(\)/ { if (n in all) print n; all[n] = 1; inside = n ~ /_half$/ }
   inside && /^ +[a-z_]+\(\)/ { of_one[n] = 1 } END { for (n in of_one) if (n in all) print n }' "$0")
 [ -z "$twice" ] || fail "$twice"
-[ "$part" = 2 ] || suite
-if [ "$part" != 1 ] && [ -x "$other" ]; then
-  shell=$other
-  suite
-fi
+case $run_part in 2 | 4) shell=$second_shell ;; esac
+readonly part_shell=$shell
+half_ended=
+case $run_part in
+1 | 2) first_half ;;
+3 | 4) second_half ;;
+esac
+# The last line of each half writes down which shell it had. Some mistakes in a case leave
+# the half where it is, and the test goes on after it.
+name="the half came to its end, and had its own shell all the way"
+counted
+[ "$half_ended" = "$part_shell" ] || fail "it ended with ${half_ended:-nothing}, not with $part_shell"
 
 known_places
 all_set
 [ "$(id -u)" != 0 ] || echo "Not run, because this is root: the cases with files that can't be read."
-[ "$part" != all ] || [ -x "$other" ] || echo "Not run: the second half, because there's no other shell than sh."
 if [ "$fails" -gt 0 ]; then
   echo "$fails failed of $cases"
   exit 1
 fi
-[ "$part" = all ] || part_said=" $(sort "$work/list" | cksum | tr ' ' -)"
-echo "PASS: $cases cases${part_said-}"
+echo "PASS: part $run_part: $cases cases $(sort "$work/list" | cksum | tr ' ' -)"
