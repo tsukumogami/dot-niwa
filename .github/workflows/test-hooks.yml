@@ -118,21 +118,26 @@ jobs:
   # The scripts that decide whether a finished session may be removed. The test
   # runs them under this OS's sh and bash, on macOS bash 3.2 and the BSD tools.
   # Unlike the other jobs it runs on macOS for a draft too: the scripts decide
-  # what gets deleted, and the two systems' tools differ. It runs in two parts, one
-  # for each shell, and the job over compares them.
+  # what gets deleted, and the two systems' tools differ. It runs in four parts: the
+  # first half of the cases under each shell, then the second half under each. The job
+  # over compares them.
   over-part:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        part: [1, 2]
+        part: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90 # macOS takes about 55 for each part
+    timeout-minutes: 90 # macOS takes the longest
     outputs:
       ubuntu-latest-1: ${{ steps.cases.outputs.ubuntu-latest-1 }}
       ubuntu-latest-2: ${{ steps.cases.outputs.ubuntu-latest-2 }}
+      ubuntu-latest-3: ${{ steps.cases.outputs.ubuntu-latest-3 }}
+      ubuntu-latest-4: ${{ steps.cases.outputs.ubuntu-latest-4 }}
       macos-latest-1: ${{ steps.cases.outputs.macos-latest-1 }}
       macos-latest-2: ${{ steps.cases.outputs.macos-latest-2 }}
+      macos-latest-3: ${{ steps.cases.outputs.macos-latest-3 }}
+      macos-latest-4: ${{ steps.cases.outputs.macos-latest-4 }}
     steps:
       - uses: actions/checkout@v4
       - name: Show tool versions
@@ -147,8 +152,8 @@ jobs:
           /bin/bash tests/over.test.sh .niwa/answers part ${{ matrix.part }} | tee "$RUNNER_TEMP/said"
           echo "${{ matrix.os }}-${{ matrix.part }}=$(tail -n 1 "$RUNNER_TEMP/said")" >>"$GITHUB_OUTPUT"
 
-  # Passes only if every part of over-part passed and, on each OS, both parts ran the
-  # same cases. A part that was cancelled or skipped counts as failed.
+  # Passes only if every part of over-part passed and, on each OS, both shells ran the
+  # same cases in each half. A part that was cancelled or skipped counts as failed.
   over:
     needs: over-part
     if: always()
@@ -162,12 +167,16 @@ jobs:
           [ "$RESULT" = success ]
         env:
           RESULT: ${{ needs.over-part.result }}
-      - name: Both parts ran the same cases
+      - name: Both shells ran the same cases
         run: |
-          bash tests/over-parts.sh "$LINUX_1" "$LINUX_2"
-          bash tests/over-parts.sh "$MACOS_1" "$MACOS_2"
+          bash tests/over-parts.sh "$LINUX_1" "$LINUX_2" "$LINUX_3" "$LINUX_4"
+          bash tests/over-parts.sh "$MACOS_1" "$MACOS_2" "$MACOS_3" "$MACOS_4"
         env:
           LINUX_1: ${{ needs.over-part.outputs.ubuntu-latest-1 }}
           LINUX_2: ${{ needs.over-part.outputs.ubuntu-latest-2 }}
+          LINUX_3: ${{ needs.over-part.outputs.ubuntu-latest-3 }}
+          LINUX_4: ${{ needs.over-part.outputs.ubuntu-latest-4 }}
           MACOS_1: ${{ needs.over-part.outputs.macos-latest-1 }}
           MACOS_2: ${{ needs.over-part.outputs.macos-latest-2 }}
+          MACOS_3: ${{ needs.over-part.outputs.macos-latest-3 }}
+          MACOS_4: ${{ needs.over-part.outputs.macos-latest-4 }}
