@@ -5068,6 +5068,23 @@ EOF
   skips_missing() {
     also grep "-rcF*" "${1:+$tools/mv \"\$5\" \"\$HOME/requests-away\";} [ -d \"\$5\" ] || { : >\"\$HOME/grep-lied\"; exec \$real -cHF -- \"\$4\" \"\$6\"; }"
   }
+  # Does the grep here follow a link to a folder that it's told to search? GNU's does, macOS's
+  # doesn't. It's asked once, as over.sh asks it. After any other answer than these two, no
+  # answer of over.sh is right.
+  mkdir -p "$work/follow/there/r1"
+  echo asked >"$work/follow/there/r1/request.jsonl"
+  echo asked >"$work/follow/request.jsonl"
+  ln -s there "$work/follow/link"
+  followed="$work/follow/link/r1/request.jsonl:1
+"
+  own_file="$work/follow/request.jsonl:1
+status 0"
+  linked=$(grep -rcF --include=request.jsonl -- asked "$work/follow/link" "$work/follow/request.jsonl" 2>&1; echo "status $?")
+  case $linked in
+  "$followed$own_file") linked="$not its koto request" ;;
+  "$own_file") linked=$no_requests ;;
+  *) linked="none, because grep's own answer about a link isn't clear: $linked" ;;
+  esac
   for m in over late last; do
     for how in 'open ".legs.work |= (.result = null | .disposition = \"open\")"' 'closed ".legs.work.result.status = \"failure\""'; do
       mode_case "$m" "koto's requests are a link that points nowhere: ${how%% *}" 2 "$no_requests" \
@@ -5076,7 +5093,7 @@ EOF
         "request $how; auto"'; skips_missing away'
       grep_lied
       # A link to a folder that's there: grep follows it, or the number of files is wrong.
-      mode_case "$m" "koto's requests are a link to a folder: ${how%% *}" 2 "$not its koto request" \
+      mode_case "$m" "koto's requests are a link to a folder: ${how%% *}" 2 "$linked" \
         "request $how; auto"'; mv "$home/.koto/requests" "$home/requests-away"; ln -s "$home/requests-away" "$home/.koto/requests"'
       mode_case "$m" "koto's requests are a link to a folder, and grep doesn't follow it: ${how%% *}" 2 "$no_requests" \
         "request $how; auto"'; mv "$home/.koto/requests" "$home/requests-away"; ln -s "$home/requests-away" "$home/.koto/requests"
