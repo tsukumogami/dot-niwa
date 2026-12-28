@@ -4602,9 +4602,10 @@ b.md"
   # The job's record is read last, so no later call can find what's missing there.
   mode_case last "failed write: only the last mark is missing" 2 "$folder_full" 'when jq "-rs?def?queued*" "$work/spoil cut said"'
   mode_case last "failed write: only what earlier calls left is there" 2 "$folder_full" 'when tail "*" "$work/spoil old said"'
-  # A shell whose printf loses koto's words and ends well. Only bash can be given one.
+  # A shell whose printf loses koto's words and ends well. Only bash can be given one, so it's
+  # the bash that runs this test, whatever shell the other cases have.
   echo 'printf() { case "$*" in *"truncated final line"*) ;; *) builtin printf "$@" ;; esac; }' >"$work/lie"
-  { echo "#!/bin/sh"; echo "BASH_ENV=$work/lie exec $shell \"\$@\""; } | standin "$work/lies"
+  { echo "#!/bin/sh"; echo "BASH_ENV=$work/lie exec \"$BASH\" \"\$@\""; } | standin "$work/lies"
   if [ -z "$("$work/lies" -c 'printf "truncated final line"' 2>/dev/null)" ]; then
     honest=$shell
     for c in echo printf; do
@@ -4613,6 +4614,8 @@ b.md"
         "its_koto 'decisions open' '$c \"warning: truncated final line\" >&2'"
       shell=$honest
     done
+  else
+    fail "this bash can't be given another printf, so some cases are missing"
   fi
   # A program can't write beyond the first 1,024 bytes of a file, as where a disk block is
   # full and there's no other. What koto says at the end of a look still finds room.
@@ -4733,7 +4736,7 @@ b.md"
     done
     # A shell with something left over from an earlier write. Only bash can be given one.
     if [ -z "$honest_only" ]; then
-      echo 'printf() { case "$1:$2" in %.8s:4*) builtin printf "x%.8s" "$2" ;; *) builtin printf "$@" ;; esac; }' >"$work/lie"
+      echo 'printf() { case "$1:${2-}" in %.8s:4*) builtin printf "x%.8s" "$2" ;; *) builtin printf "$@" ;; esac; }' >"$work/lie"
       honest=$shell
       shell=$work/lies
       mode_case "$m" "lost words: the job folder of a session that it started" 2 "$unsure it isn't known what became of a session that it started" \
