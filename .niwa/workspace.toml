@@ -441,6 +441,21 @@ env = ["KOTO_HOME",
        "KOTO_SESSION_CLOUD_MARKER_RETAIN_DAYS"]
 secrets = ["KOTO_SESSION_CLOUD_ACCESS_KEY", "KOTO_SESSION_CLOUD_SECRET_KEY"]
 
+# Asked by niwa's session watcher before it stops and wakes a session that
+# stands on a dialog: may it? The script says yes to a permission prompt and
+# leaves every dialog niwa reports as a question for a person. If the script
+# fails, takes too long or is missing, niwa leaves the session alone.
+#
+# Without this table niwa doesn't ask, and may act on questions too. So the
+# order matters on every machine:
+# - Switching the watcher on: first this table has to be on the machine, and
+#   niwa has to be seen reading it. Only then switch the watcher on there.
+# - Removing this table: first switch the watcher off with
+#   `niwa observe disarm`, then remove it.
+[session.answers.leave_standing]
+command = "sh .niwa/answers/leave-questions.sh"
+timeout = "2s"
+
 [authority.roles.config-edit]
 authorities = []
 writes      = ["public/dot-niwa/.niwa/hooks/**", "public/dot-niwa/.niwa/claude/**"]

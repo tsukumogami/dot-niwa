@@ -99,7 +99,9 @@ jobs:
 
   # The on-reap and before-remove commands are shell text inside TOML: this
   # parses them and checks each byte for byte, then runs them under each OS's
-  # sh against stubs.
+  # sh against stubs. The script that keeps the session watcher off questions
+  # runs here too: its table is in the same file, and its test needs the same
+  # Python.
   session-config:
     strategy:
       fail-fast: false
@@ -111,9 +113,12 @@ jobs:
       - name: Show tool versions
         run: |
           python3 --version
+          jq --version
           ls -lL /bin/sh
       - name: Run session config checks
         run: bash tests/session-config.test.sh
+      - name: Run the leave-questions cases
+        run: bash tests/leave-questions.test.sh
 
   # The scripts that decide whether a finished session may be removed. The test
   # runs them under this OS's sh and bash, on macOS bash 3.2 and the BSD tools.
