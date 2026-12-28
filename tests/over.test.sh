@@ -738,6 +738,19 @@ suite() {
     'line queue-operation 2026-01-02T12:30:00.000Z "{operation: \"enqueue\", content: \"one more thing\"}" >>"$script"'
   mode_case last "its transcript can't be read" 2 "$unsure" 'echo "{" >>"$script"'
   mode_case last "koto can't read all of its records" 2 "$unsure koto can't read all" 'edit "$fake/questions" ".unread = [{reason: \"x\"}]"'
+  # What others change while the last look goes on: koto answers its first question or its
+  # last one, and right after that it's there.
+  came="$no_time a message or a new record came in during the look"
+  word_file='starter=$home/.koto/sessions/anchor-$M/ctx/koto/decisions
+    log_of "anchor-$M"; mkdir -p "$starter"; echo "{\"kind\":\"judgment\",\"decision\":{\"subject\":{\"what\":\"x\"}}}" >"$starter/000000000001"'
+  mode_case last "nothing comes in during the look" 0 "finished: the session that started it says so" "$word_file"
+  mode_case last "a message comes in during the look" 2 "$came" \
+    'line queue-operation 2026-01-02T12:30:00.000Z "{operation: \"enqueue\"}" >"$work/case/more"; its_koto "decisions open" "/bin/cat $work/case/more >>$script"'
+  mode_case last "the word is taken back during the look" 2 "$came" "$word_file; "'its_koto "decisions open" ": >$starter/000000000002"'
+  mode_case last "its starter's first record comes in during the look" 2 "$came" \
+    'starter=$home/.koto/sessions/anchor-$M/ctx/koto/decisions; its_koto "decisions open" "/bin/mkdir -p $starter; : >$starter/000000000001"'
+  mode_case last "a question comes in during the look" 2 "$not a question" \
+    'echo "{\"v\": 1, \"at\": \"$O\", \"questions\": [{\"id\": \"q1\"}]}" >"$work/case/more"; its_koto "session needed" "/bin/cat $work/case/more >$fake/questions"'
   mode_case last "switched off since" 2 "$now_ok: removing finished sessions was switched off again" 'rm "$switch"'
   name="last: what it asks"
   start

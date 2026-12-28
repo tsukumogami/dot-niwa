@@ -751,7 +751,9 @@ The shared store takes seconds to answer. So the first late check of a pass asks
 about all marked sessions side by side, ten at most, and the others use its
 answers. Such an answer counts only in the same pass, for the same session, and
 for 20 seconds. Before each removal, the machine's own records are asked once
-more, open questions and waiting messages included. Both have to say that the
+more, open questions and waiting messages included. At the end of that look, it
+checks whether a message or a new record of the starter's came in meanwhile, and
+if so, the session stays until the next pass. Both checks have to say that the
 work is over. Then the notes are copied, and niwa makes its own checks and
 removes the session.
 
@@ -794,9 +796,9 @@ open question does.
   session's check, its notes included, gives up after 18, and niwa stops it
   after 20.
 - If the look right before a removal doesn't end in time, the reason begins with
-  "not finished in time right before the removal, so it stays for now". Nothing
-  was found that keeps the session; the time ran out. The next pass looks
-  again.
+  "not finished in time right before the removal, so it stays for now".
+  Either the time ran out, or a message or a new record came in during the look; the
+  reason says which. The next pass looks again.
 - 24 seconds after the first late check of a pass, nothing is begun any more. A
   session that gets no turn is listed as "not checked, out of time" and is among
   the first in the next pass. One that the late check kept isn't looked at again

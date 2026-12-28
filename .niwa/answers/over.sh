@@ -878,6 +878,38 @@ ended_well() {
 
 # --- Is the work recorded as finished? ---
 
+# What can still change while the last look goes on, although it's read early: a
+# message to the session, and the word of its starter. At its end only this is
+# looked at again. No file times: some systems compare them in whole seconds.
+#
+# messages_of ID: how long the session's transcripts are, in $there. They only grow.
+messages_of() {
+  run wc -c "$HOME"/.claude/projects/*/"$1.jsonl" || unsure "the session's transcript can't be read"
+  there=
+  while read -r out; do there="$there$out/"; done <"$tmp/out"
+}
+# words_of STARTER: how many records it has, and the last one, in $there. koto never
+# changes one: to take a word back, or to ask to keep the session, adds a record.
+words_of() {
+  there=
+  for f in "$sessions/$1/ctx/koto/decisions/"*; do there=$((${there%% *} + 1))" ${f##*/}"; done
+}
+# nothing_new: neither of the two has changed since the look read them.
+nothing_new() {
+  for id in $ids; do
+    was=
+    IFS= read -r was 2>/dev/null <"$tmp/messages.$id"
+    messages_of "$id"
+    [ -n "$there" ] && [ "$there" = "$was" ] || came_in
+    [ -f "$tmp/words.$id" ] || continue
+    was=
+    { IFS= read -r from && IFS= read -r was; } 2>/dev/null <"$tmp/words.$id"
+    words_of "$from"
+    [ -n "$there" ] && [ "$there" = "$was" ] || came_in
+  done
+}
+came_in() { finish 2 "not finished in time right before the removal, so it stays for now: a message or a new record came in during the look"; }
+
 # said_finished ID: the session that dispatched it recorded, in its own koto
 # anchor, that it's finished (finished.sh), and hasn't taken that back. It can
 # record there too that it wants to keep the session, and then nothing else
@@ -900,6 +932,10 @@ said_finished() {
   [ "$out" != none ] || return 1
   dispatcher=$out
   never_starter "${dispatcher#anchor-}"
+  if [ "$mode" = last ]; then
+    words_of "$dispatcher"
+    printf '%s\n%s\n' "$dispatcher" "$there" >"$tmp/words.$1" || unsure "the temporary folder can't be written to"
+  fi
   ask_koto decisions list "$dispatcher" --format v1 --kind judgment ||
     unsure "koto can't read what the session that started this one recorded"
   # koto lists a damaged record as "unreadable", whatever was asked for. It may
@@ -2258,6 +2294,10 @@ not_needed() {
 # How it was found finished is left in $how.
 check() {
   id=$1
+  if [ "$mode" = last ]; then
+    messages_of "$id"
+    printf '%s\n' "$there" >"$tmp/messages.$id" || unsure "the temporary folder can't be written to"
+  fi
   started_none "$id"
 
   # How it stopped.
@@ -2490,5 +2530,6 @@ for id in $ids; do check "$id"; done
 [ -n "$how" ] || unsure "niwa named no session"
 koto_is_new
 [ -z "$seen" ] || named
+[ "$mode" != last ] || nothing_new
 finish 0 "finished: $how$looked"
 }
