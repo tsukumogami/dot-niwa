@@ -153,7 +153,7 @@ if [ "$from" != "$PPID" ] || [ "$started" -lt "$since" ] || [ $((started - since
   { mkdir -p "$memory" && rm -rf "$late" && mkdir "$late" && echo "$since $PPID" >"$memory/.pass"; } 2>/dev/null ||
     keep "couldn't check: the time a pass takes can't be noted"
   # In place while this runs, for a run niwa has to stop.
-  remember "couldn't check: the last look before removing it didn't finish in time"
+  remember "not finished in time right before the removal, so it stays for now: the look was stopped"
   chosen=" "
   n=0
   choose "$unit" "$inst" "${NIWA_SESSION_IDS-}"
@@ -179,7 +179,7 @@ if [ "$from" != "$PPID" ] || [ "$started" -lt "$since" ] || [ $((started - since
 else
   pass=$since-$PPID
   [ $((started - since)) -lt "$late_secs" ] && [ -f "$late/$unit" ] || later
-  remember "couldn't check: the last look before removing it didn't finish in time"
+  remember "not finished in time right before the removal, so it stays for now: the look was stopped"
 fi
 
 # judge STATUS WORDS WHO: goes on only when they say that the work is over. A

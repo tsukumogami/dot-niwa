@@ -181,7 +181,10 @@ timed_out() {
   exec 2>/dev/null
   [ -z "$child" ] || kill -9 "$child" 2>/dev/null
   cut=yes
-  unsure "${slow:-reading the records took longer than $limit seconds}"
+  why=${slow:-reading the records took longer than $limit seconds}
+  # Right before a removal it has words of its own: nothing was found, the time ran out.
+  case $mode in late | last) finish 2 "not finished in time right before the removal, so it stays for now: $why" ;; esac
+  unsure "$why"
 }
 trap timed_out TERM HUP INT
 

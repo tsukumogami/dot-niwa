@@ -427,6 +427,7 @@ now_ok="not switched on here"
 wild=$(printf 'x\033[2J\302\233\342\200\256y')
 wild8=$(printf 'x\302\233\342\200\256y')
 unsure="couldn't check:"
+no_time="not finished in time right before the removal, so it stays for now:"
 # shellcheck disable=SC2088  # printed like this
 badswitch="$unsure ~/.config/tsukumogami/remove-finished-sessions can't be used:"
 not="not finished:"
@@ -2471,6 +2472,15 @@ EOT
   over "koto hangs at an answer's history" 2 "$unsure reading the records took longer" "asks \"\$O\"; answers $t1; word_says 000000000009; : >\"\$history.hang\""
   over "koto hangs at the copies of a run's questions" 2 "$unknown: that took longer" 'removed r9; : >"$copies.hang"'
   over "the search of its transcripts hangs" 2 "$blind: that took longer" "$lost; says r9; "'its grep "case \$* in *-rlF*) exec /bin/sleep 30 ;; esac; exec \$real \"\$@\""'
+  # Before a removal it says that the time ran out, and the first look keeps its words.
+  # A session that something was found for keeps its reason in all of them.
+  for m in over late last; do
+    case $m in over) cut_off=$unsure ;; *) cut_off=$no_time ;; esac
+    mode_case "$m" "the time runs out at who called it finished" 2 "$cut_off reading the records took longer than" ': >"$fake/word.hang"'
+    mode_case "$m" "the time runs out at whether a run is gone" 2 "$cut_off ${unknown#"$unsure "}: that took longer than" 'removed r9; : >"$copies.hang"'
+    mode_case "$m" "nobody called it finished" 2 "$not nobody has recorded its work as finished" 'edit "$fake/word" ".decisions = []"; cp "$fake/word" "$fake/word.local"'
+    mode_case "$m" "koto fails, but in time" 2 "$unsure" 'echo 1 >"$fake/word.rc"'
+  done
   # Nothing that belongs to a session that's never searched is printed, also when
   # it can't be read or only half of it.
   mark="made-up-secret"
@@ -3581,7 +3591,7 @@ EOF
   s=$(date +%s)
   run before-remove.sh
   t=$(($(date +%s) - s))
-  expect 2 "$unsure reading the records took longer"
+  expect 2 "$no_time reading the records took longer than 14 seconds"
   [ "$t" -le 17 ] || fail "took $t seconds, not 14"
 
   # --- before-remove.sh: several sessions in one pass ---
@@ -3674,7 +3684,7 @@ EOF
   s=$(date +%s)
   pass unit a b
   t=$(($(date +%s) - s))
-  for u in unit a b; do answered "$u" 2 "$unsure reading the records took longer"; done
+  for u in unit a b; do answered "$u" 2 "$no_time reading the records took longer"; done
   [ "$t" -le 18 ] || fail "took $t seconds, not 14"
   [ ! -e "$store" ] || fail "copied notes"
   name="pass: a session a manager retired isn't asked about"
@@ -3988,7 +3998,7 @@ b.md"
   [ ! -e "$copy" ] || fail "half a copy has the whole one's name"
   path=$stand:$tools
   run before-remove.sh
-  expect 2 "$unsure the last look before removing it didn't finish in time"
+  expect 2 "$no_time the look was stopped"
   rm "$memory/unit" "$memory/.pass"
   run before-remove.sh
   expect 0 "finished: checked again, and 1 of its notes copied"
@@ -5125,7 +5135,8 @@ END
     mode_case "$m" "koto can't read all of it" 2 "$unsure koto can't read all that belongs to $passed" \
       'asks "anchor-$C" person:owner "$C"; passes "$O"; answers 2026-01-02T11:00:00Z; edit "$history" ".unread = [{machine: \"m\", part: \"p\", reason: \"r\"}]"'
 
-    mode_case "$m" "koto hangs at what became of it" 2 "$unsure looking at the questions that it passed on, or that wait on it, took longer than" \
+    case $m in late | last) cut_off=$no_time ;; *) cut_off=$unsure ;; esac
+    mode_case "$m" "koto hangs at what became of it" 2 "$cut_off looking at the questions that it passed on, or that wait on it, took longer than" \
       'asks "anchor-$C" person:owner "$C"; passes "$O"; : >"$history.hang"'
     # The text of a question isn't told, also when the look at it fails.
     mode_case "$m" "a question for it, half of it readable" 2 "$unsure koto can't say what became of $waits" \

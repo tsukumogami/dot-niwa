@@ -793,6 +793,10 @@ open question does.
 - The late check of all sessions together gives up after 14 seconds. One
   session's check, its notes included, gives up after 18, and niwa stops it
   after 20.
+- If the look right before a removal doesn't end in time, the reason begins with
+  "not finished in time right before the removal, so it stays for now". Nothing
+  was found that keeps the session; the time ran out, and a later pass looks
+  again.
 - 24 seconds after the first late check of a pass, nothing is begun any more. A
   session that gets no turn is listed as "not checked, out of time" and is among
   the first in the next pass. One that the late check kept isn't looked at again
