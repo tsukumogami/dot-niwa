@@ -17,13 +17,18 @@
 #      are marked, side by side, because koto's shared store takes seconds to
 #      answer and a dispatch waits for the pass.
 #   2. Right before the removal, over.sh last asks once more what this machine's
-#      own records can answer. Both have to say that the work is over.
+#      own records can answer. Both have to say that the work is over. What others
+#      can change meanwhile is noted before that look and compared at the very end:
+#      the files beside the switch file, messages to the session, and koto's records.
 #   3. The loose text files in the session's job folder, under tmp, are copied
 #      to ~/.local/share/finished-session-notes/<session name>/, readable by
 #      this account only. LEFT-OUT.txt there names what wasn't copied: links,
 #      repositories, builds, binaries, large files, and whatever looks like
 #      settings or a sign-in. A copy that fails, runs out of time or has too
 #      much to copy keeps the session.
+#   4. over.sh runs asks koto once more whether one of its runs needs the session,
+#      because one can have been started, started again or copied meanwhile. The
+#      comparison comes before that and once more after it, as the very last thing.
 #
 # docs/finished-sessions.md describes all of this.
 # In braces, so that sh reads all of it first and a file cut off does nothing.
@@ -40,7 +45,10 @@ late_secs=20       # an answer of the late check counts this long, from the pass
 last_secs=24       # this long after the first call of a pass nothing is begun any more.
                    # niwa's pass has 30, and over.sh had some of them before
 look_secs=8        # for the first last look of a pass; any other has three
-look_end=17        # that look is over this long after this script began
+runs_secs=3        # the last question to koto has this long, and isn't begun if it couldn't
+                   # be over by all_secs
+look_end=17        # if that look gets more than three, it's over this long after this
+                   # script began
 pass_gap=35        # seconds after which a call belongs to a new pass
 at_once=10         # how many sessions the late check looks at in one pass
 max_file=1048576   # bytes in one file
@@ -246,10 +254,87 @@ longer() {
   [ "$look_secs" -gt 3 ] || return 1
   mkdir -p "$behind" && echo "$started" >"$behind/$unit" && echo "$unit" >"$late/.long"
 }
+
+# --- What others can change from here on ---
+
+config=$HOME/.config/tsukumogami
+sessions=${KOTO_HOME:-$HOME/.koto}/sessions
+# noted WHEN: what counts, as it is now, in files that begin with $late/.$$.WHEN. Fails
+# if something can't be read. Of koto's records only the names: koto never changes one.
+noted() {
+  to=$late/.$$.$1
+  for f in remove-finished-sessions sessions-never-searched runs-continued-elsewhere; do
+    if [ ! -e "$config/$f" ] && [ ! -L "$config/$f" ]; then
+      echo "not there"
+    else
+      ls -nd "$config/$f" && cat "$config/$f" || return 1
+    fi >"$to.$f" || return 1
+  done
+  for id in ${NIWA_SESSION_IDS-}; do
+    # Without that list, or with the session on it, nothing of it is opened. The last
+    # look then keeps it. The next line is a second safeguard that no test covers: the
+    # loop above has just written that file.
+    [ -r "$to.sessions-never-searched" ] || return 1
+    ! sed 's/#.*//' "$to.sessions-never-searched" | grep -qF -e "$id" -e "not there" || continue
+    ls -nd "$HOME"/.claude/projects/*/"$id.jsonl" &&
+      jq -c '.inFlight.queued' "$HOME/.claude/jobs/$(printf '%.8s' "$id")/state.json" || return 1
+  done >"$to.messages" || return 1
+  printf '%s\n' "$sessions"/*/ctx/koto/aimed/*/* "$sessions"/*/ctx/koto/decisions/* >"$to.records"
+}
+# same WHAT: it's as it was, and both notes about it can be read.
+same() {
+  was=$(cat "$late/.$$.before.$1" && echo x) && is=$(cat "$late/.$$.after.$1" && echo x) && [ "$was" = "$is" ]
+} 2>/dev/null
+# about_others: if something changed in koto's records, it's only new ones, none of them
+# aimed at another record, and none that names the unit, one of its sessions or one of
+# its koto runs, or can't be read. Otherwise the unit stays, and the next pass looks again.
+# A short name may be part of another word, and then it stays too. The last look left the
+# names in $late/.$$.names, and those of the runs also in $late/.$$.names.runs, which the
+# last question reads. The number that koto gives a run it moves aside is taken off here as
+# over.sh takes it off.
+about_others() {
+  awk 'NR == FNR { was[$0]; next } $0 in was { delete was[$0]; next } { print "> " $0 } END { for (n in was) print "< " n }' \
+    "$late/.$$.before.records" "$late/.$$.after.records" >"$late/.$$.changes" 2>/dev/null || return 1
+  while IFS= read -r line; do
+    case $line in
+    "<"*'/*') continue ;; # there was none
+    "> "*/ctx/koto/decisions/*) line=${line#"> "} ;;
+    *) return 1 ;;
+    esac
+    # shellcheck disable=SC2016
+    run=${line%/ctx/koto/decisions/*}
+    jq -es --arg run "${run##*/}" --arg its "$unit ${NIWA_SESSION_IDS-}" --rawfile names "$late/.$$.names" '
+      length == 1 and (.[0] | type == "object") and ($names | endswith("\n.\n"))
+      and ((tojson + "\n" + $run | . + "\n" + gsub("(_r[0-9]+|~[0-9]+)+(?![A-Za-z0-9_-])"; "")) as $t | all(($its | splits(" +")), ($names | splits("\n"));
+        . == "" or . == "." or (. as $n | $t | contains($n) | not)))' "$line" || return 1
+  done <"$late/.$$.changes" >/dev/null 2>&1
+}
+# changed WHAT: this pass doesn't remove it. The next one looks again.
+changed() {
+  rm -f "$memory/$unit"
+  keep "$1 right before the removal, so it stays for now; the next pass looks again"
+}
+unread="couldn't check: what others can change can't be read"
+# still_so: nothing of it has changed since.
+still_so() {
+  { noted after; } 2>/dev/null || changed "$unread"
+  # Another pass may have cleared them away.
+  for f in remove-finished-sessions sessions-never-searched runs-continued-elsewhere messages records; do
+    [ -r "$late/.$$.before.$f" ] || changed "$unread"
+  done
+  same remove-finished-sessions || changed "kept: the switch file changed"
+  same sessions-never-searched || changed "kept: the list of sessions never searched changed"
+  same runs-continued-elsewhere || changed "kept: the list of runs continued elsewhere changed"
+  same messages || changed "not finished: a message or a turn came in"
+  about_others || changed "kept: a record that may be about it was added or removed in koto"
+}
+# Names from another look don't count.
+{ noted before && echo >"$late/.$$.names" && echo >"$late/.$$.names.runs"; } 2>/dev/null
+noted=$?
 longer 2>/dev/null || look_secs=3
 
 # Something may have been asked or written since.
-answer=$(sh "${0%/*}/over.sh" last "$look_secs" </dev/null 2>/dev/null)
+answer=$(FINISHED_NAMES=$late/.$$.names sh "${0%/*}/over.sh" last "$look_secs" </dev/null 2>/dev/null)
 rc=$?
 why=$(printf '%s\n' "$answer" | tail -n 1)
 case $rc:$why in
@@ -263,6 +348,7 @@ case $rc:$why in
 esac
 rm -f "$behind/$unit"
 judge "$rc" "$answer" "the last check"
+[ "$noted" = 0 ] || changed "$unread"
 # What it said about its looks on questions, which the last line here repeats.
 looked=
 case $why in *"; no open question "*) looked="; no open question ${why##*"; no open question "}" ;; esac
@@ -564,6 +650,27 @@ for id in ${NIWA_SESSION_IDS-}; do
   part=
 done
 
+# --- Once more, right before the removal ---
+
+still_so
+in_time
+if [ $((now - started)) -ge $((all_secs - runs_secs)) ]; then
+  why="not finished in time right before the removal, so it stays for now: there was no time left to ask koto again"
+  remember "$why"
+  keep "$why"
+fi
+answer=$(FINISHED_NAMES=$late/.$$.names sh "${0%/*}/over.sh" runs </dev/null 2>/dev/null)
+rc=$?
+why=$(printf '%s\n' "$answer" | tail -n 1)
+case $rc:$why in
+"0:no koto run needs it") ;;
+*)
+  case $rc:$why in 0:* | *:) why="couldn't check: the last question about its koto runs got no answer" ;; esac
+  rm -f "${memory:?}/${unit:?}"
+  keep "$why"
+  ;;
+esac
+still_so
 rm -f "$memory/$unit"
 echo "finished: checked again, and $files of its notes copied$looked"
 }

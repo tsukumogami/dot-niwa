@@ -1,5 +1,5 @@
 #!/bin/sh
-# .niwa/answers/over.sh [over|late|last|full|automatic|unread|store]: is a stopped
+# .niwa/answers/over.sh [over|late|last|runs|full|automatic|unread|store]: is a stopped
 # session's work over, so that niwa may remove it?
 #
 #   over  (the default) niwa's [session.over] question, asked in every removal
@@ -13,6 +13,12 @@
 #         late called finished: what over asks, and open questions, once more
 #         and from this machine's own copy, which takes a moment. A number
 #         from 3 to 8 after it is how many seconds it has, and without one 3.
+#   runs  asked by before-remove.sh after last, once the notes are copied: only
+#         what last asked about koto's runs, afresh and from this machine's own
+#         copy. No run needs the instance or the job folder, none is there that
+#         last didn't see, none was brought here from another machine, none is a
+#         copy of one of them, and the session holds none outside its instance. It
+#         then says "no koto run needs it" with 0. It has 3 seconds.
 #   full  the same as late, also while removal is switched off, for
 #         finished-list.sh. niwa never runs it.
 #   automatic
@@ -31,8 +37,8 @@
 #         It says "the store is fine" and ends with 0, or keeps everything.
 #
 # Input: NIWA_REMOVE_PATH (the instance) and NIWA_SESSION_IDS, from the
-# workspace root, and NIWA_VERSION, by which niwa says which one asks. over, late
-# and last keep every session unless it's $oldest_niwa or later; the others,
+# workspace root, and NIWA_VERSION, by which niwa says which one asks. over, late,
+# last and runs keep every session unless it's $oldest_niwa or later; the others,
 # which niwa doesn't ask in a pass, don't look at it.
 # The answer is the exit status; the last line on standard
 # output is the reason, which `niwa list` shows:
@@ -44,7 +50,8 @@
 # Never 1, niwa's status for "not over": after a 1 niwa refuses a later
 # `niwa retire`, and a manager may always retire a worker. In the modes that niwa
 # asks about a session, every path to 0 passes every check, and there is one of
-# them, at the end of this file.
+# them, at the end of this file. Only runs, which niwa never asks for, has a 0 of
+# its own after fewer checks, with other words.
 #
 # The switch is the file ~/.config/tsukumogami/remove-finished-sessions. Its
 # first line is `on` or `off`; each further line is `koto <version>`, the oldest
@@ -53,7 +60,7 @@
 # also turns automatic.sh on; `store shared`, which says that koto keeps this
 # machine's sessions in a shared store; or `keep <session name>`. Any other line
 # makes the answer 2 for every session. No file means off too. While it's off,
-# over, late and last answer 2 before they look at any session. Without the
+# over, late, last and runs answer 2 before they look at any session. Without the
 # file, full and automatic do so as well, because it holds the keep list: a
 # session on that list isn't opened in any mode, only niwa's own records of it
 # are read.
@@ -92,7 +99,7 @@ oldest_koto=0.63.0
 
 mode=${1:-over}
 case $mode in
-over | store) limit=3 ;;
+over | store | runs) limit=3 ;;
 last) case ${2-} in [3-8]) limit=$2 ;; *) limit=3 ;; esac ;;
 late) limit=14 ;; # koto's shared store alone can take six
 full | automatic | unread) limit=40 ;;
@@ -185,22 +192,68 @@ timed_out() {
   cut=yes
   why=${slow:-reading the records took longer than $limit seconds}
   # Right before a removal it has words of its own: nothing was found, the time ran out.
-  case $mode in late | last) finish 2 "not finished in time right before the removal, so it stays for now: $why" ;; esac
+  case $mode in late | last | runs) finish 2 "not finished in time right before the removal, so it stays for now: $why" ;; esac
   unsure "$why"
 }
 trap timed_out TERM HUP INT
 
-# run COMMAND...: runs it with its output in $tmp/out and $tmp/err. In the
-# background, because a shell acts on a signal only between foreground
-# commands.
+# run COMMAND...: runs it with its output in $tmp/out and what it said on standard
+# error in $tmp/err. In the background, because a shell acts on a signal only
+# between foreground commands. An empty $tmp/err means that it said nothing, and one
+# whose words were lost on a full disk can still end well. So they go into $tmp/said
+# first, between two marks of this one call, and without both of them this doesn't come
+# back. Both files are opened before it starts. $tmp/said only grows, because emptying
+# it can wait for the disk. It's begun anew after any words and every 24 calls, so that
+# the first mark stands early in a disk block and the words have room behind it. Words
+# go unnoticed if they're nothing but a NUL byte, without a line end, or if they found no
+# room and the last mark did: on a disk that copies what it changes, when there's room
+# again right after them, or on one that keeps very small files in the file's own entry.
 to=out
+calls=0
+in_said=24
 run() {
-  "$@" >"$tmp/$to" 2>"$tmp/err" </dev/null &
-  child=$!
-  wait "$child"
-  rc=$?
-  child=
+  rc=
+  calls=$((calls + 1))
+  last_mark="== $$ $calls"
+  [ "$in_said" -lt 24 ] || { true >"$tmp/said" && in_said=0; } 2>/dev/null ||
+    unsure "the temporary folder can't be written to"
+  in_said=$((in_said + 1))
+  {
+    echo ". $calls" >&4 && {
+      "$@" >&3 2>&4 3>&- 4>&- </dev/null &
+      child=$!
+      wait "$child"
+      rc=$?
+      child=
+    } && echo "$last_mark" >&4
+  } 2>/dev/null 3>"$tmp/$to" 4>>"$tmp/said" && [ -n "$rc" ] && heard ||
+    unsure "the temporary folder can't be written to"
   return "$rc"
+}
+# silent: $tmp/err is there and holds nothing.
+silent() {
+  [ -f "$tmp/err" ] && [ ! -s "$tmp/err" ]
+}
+# heard: what's between the two marks of this call, in $tmp/err. Fails without both.
+heard() {
+  silent || { true >"$tmp/err" && silent; } 2>/dev/null || return 1
+  heard=
+  {
+    until [ "$heard" = ". $calls" ]; do
+      IFS= read -r heard || return 1
+    done
+    while IFS= read -r heard; do
+      [ "$heard" != "$last_mark" ] || return 0
+      in_said=24
+      case $heard in *"$last_mark")
+        printf '%s' "${heard%"$last_mark"}" >>"$tmp/err" && [ -s "$tmp/err" ]
+        return
+        ;;
+      esac
+      printf '%s\n' "$heard" >>"$tmp/err" && [ -s "$tmp/err" ] || return 1
+    done
+    return 1
+  } 2>/dev/null <"$tmp/said"
 }
 # line FILE: its only line, in $out. Fails if there's none, more than one, or
 # one without a line end, which may be half of it.
@@ -237,8 +290,8 @@ half_said="one of koto's logs on this machine ends in half a line, so koto isn't
 # whole_logs: every koto log on this machine ends in a line end. koto isn't asked
 # before that's known. Only the
 # last byte of each is read, and none that ends so is named. A log may just be being written, so
-# there's a second look. In the mode over, one answer does for all sessions of a pass,
-# which takes $pass_secs seconds at most; every other mode looks for itself.
+# there's a second look. In the mode over, one answer does for all sessions of a pass, for as
+# long as that takes; every other mode looks for itself.
 logs_whole=
 whole_logs() {
   logs_whole=yes
@@ -367,7 +420,7 @@ fi
 case $switched:$mode in
 on:* | off:full | off:automatic | *:unread | *:store) ;;
 # It was on when the session was marked and has been switched off since.
-*:late | *:last) finish 2 "not switched on here: removing finished sessions was switched off again" ;;
+*:late | *:last | *:runs) finish 2 "not switched on here: removing finished sessions was switched off again" ;;
 *:over) finish 2 "not switched on here: removing finished sessions is switched off" ;;
 *) unsure "there's no file with this machine's keep list" ;;
 esac
@@ -376,7 +429,7 @@ esac
 # configuration that lists the name. So one that's missing means a niwa from
 # before it passed its version. A build that isn't a release has no plain number.
 case $mode in
-over | late | last)
+over | late | last | runs)
   asks=${NIWA_VERSION-}
   if ! plain_version "$asks" || older "$asks" "$oldest_niwa"; then
     case $asks in
@@ -479,7 +532,7 @@ run_koto() {
   return "$rc"
 }
 
-# In the modes over and last koto reads this machine's own copy, which needs no
+# In the modes over, last and runs koto reads this machine's own copy, which needs no
 # credentials. Otherwise it reads its configured store, and anything on its
 # standard error fails the read: koto answers from the local copy with only a
 # warning there when the shared store doesn't answer. finished-list.sh shows
@@ -488,7 +541,7 @@ run_koto() {
 # the read, in every mode.
 ask_koto() {
   here=
-  case $mode in over | last) here=yes ;; esac
+  case $mode in over | last | runs) here=yes ;; esac
   case "${FINISHED_LIST_LOCAL-}:$1 $2" in "yes:session origin" | "yes:session list" | "yes:decisions list") here=yes ;; esac
   if [ -n "$here" ]; then
     run_koto env KOTO_SESSION_BACKEND=local koto "$@" && { [ "$1 $2" != "session list" ] || [ ! -s "$tmp/err" ]; }
@@ -666,6 +719,25 @@ names_in() {
 run_names() {
   list_runs
   names_in "$tmp/run-list" && mv "$tmp/out" "$tmp/run-names" || unsure "koto's list of this session's runs can't be read"
+}
+
+# For jq: the names in such a file, which is whole only with the dot at its end.
+jq_names='def names: if . == ".\n" or endswith("\n.\n") then split("\n") | map(select(. != "" and . != ".")) else error("odd") end; '
+# job_names: the names of the koto runs in its job folder, in $tmp/job-names.
+job_names() {
+  runs_in "$job" || unsure "koto can't list the runs in its job folder"
+  mv "$tmp/out" "$tmp/job-list" && names_in "$tmp/job-list" && mv "$tmp/out" "$tmp/job-names" ||
+    unsure "koto's list of the runs in its job folder can't be read"
+}
+# known FILE: the last look saw each koto run named in FILE. It left their names, as they
+# are, in $FINISHED_NAMES.runs. A run that koto moved aside since has a new name. A run
+# that wasn't there can have ended again, and still somebody may have asked it something.
+known() {
+  # shellcheck disable=SC2016
+  word jq -nr --rawfile was "${FINISHED_NAMES-}.runs" --rawfile is "$1" "$jq_names"'
+    if ($is | names) - ($was | names) == [] then "known" else "new" end' ||
+    unsure "the names of the koto runs that the last look saw can't be read"
+  [ "$out" = known ] || unfinished "it has a koto run that wasn't there during the last look"
 }
 
 # none_imported: no koto run in the instance was brought here from another
@@ -903,11 +975,12 @@ messages_of() {
   there=
   while read -r out; do there="$there$out/"; done <"$tmp/out"
 }
-# words_of STARTER: how many records it has, and the last one, in $there. koto never
-# changes one: to take a word back, or to ask to keep the session, adds a record.
+# words_of STARTER: the names of its records, in $there, and of every record that's
+# aimed at another one. koto never changes a record. To ask to keep the session adds one
+# of the first kind. To take a word back adds one of the second, in the store of whoever
+# takes it back, and that needn't be the starter.
 words_of() {
-  there=
-  for f in "$sessions/$1/ctx/koto/decisions/"*; do there=$((${there%% *} + 1))" ${f##*/}"; done
+  there=$(printf '%s\n' "$sessions/$1/ctx/koto/decisions/"* "$sessions"/*/ctx/koto/aimed/*/*)
 }
 # nothing_new: neither of the two has changed since the look read them.
 nothing_new() {
@@ -919,10 +992,22 @@ nothing_new() {
     ! waits_now "$id" || came_in
     [ -f "$tmp/words.$id" ] || continue
     was=
-    { IFS= read -r from && IFS= read -r was; } 2>/dev/null <"$tmp/words.$id"
+    { IFS= read -r from && was=$(cat); } 2>/dev/null <"$tmp/words.$id"
     words_of "$from"
     [ -n "$there" ] && [ "$there" = "$was" ] || came_in
   done
+}
+# hand_names: what koto's records may call these sessions, in the file that
+# before-remove.sh asks for: their names, and those of the runs in the instance and the
+# job folders, also as they were before koto moved a run aside. A dot after the last one,
+# only when everything before it worked: without it, some may be missing. In the file
+# beside it, .runs, are only the runs' names.
+hand_names() {
+  [ -n "${FINISHED_NAMES-}" ] || return 0
+  # shellcheck disable=SC2086
+  { printf '%s\n' $names && jq -nr --rawfile runs "$tmp/run-names" --rawfile jobs "$tmp/jobs-names" "$jq_plain$jq_names"'
+    ($runs, $jobs | names[] | ., plain), "."'; } 2>/dev/null >"$FINISHED_NAMES" || echo >"$FINISHED_NAMES"
+  cat "$tmp/run-names" "$tmp/jobs-names" 2>/dev/null >"$FINISHED_NAMES.runs"
 }
 came_in() { finish 2 "not finished in time right before the removal, so it stays for now: a message or a new record came in during the look"; }
 
@@ -1309,11 +1394,13 @@ questions() {
   run jq -Rrn --arg id "$1" "$jq_plain"'([inputs | select(. != "" and . != ".") | split(".")[0] | plain | "\"\(.)", ":\(.)"] | unique[]), $id' \
     "$tmp/run-names" && mv "$tmp/out" "$tmp/sought" || unsure "koto's list of this session's runs can't be read"
   # The first grep finds what names it or may be for a run of its, and the second those
-  # without the brace at their end; both find $end. find ends with 1 when one of them
-  # finds nothing in some files. What can't be read is on standard error.
+  # without the brace at their end; both find $end. grep ends with 1 when it finds nothing
+  # in some of the files, and with more when it couldn't read or write something.
+  # shellcheck disable=SC2016
   run find -L "$sessions" "$end" -maxdepth 5 \( -path '*/ctx/koto/decisions/[0-9]*[0-9]' -o -path '*/ctx/koto/decisions/[0-9]*.json' -o -name decisions.end \) \
-    -exec grep -lF -f "$tmp/sought" {} + -exec grep -LE '\}[[:space:]]*$' {} +
-  [ ! -s "$tmp/err" ] && found_all 2 || unsure "koto's runs can't all be searched for its questions"
+    -exec sh -c 'grep -lF -f "$0" "$@" || [ $? = 1 ]' "$tmp/sought" {} + \
+    -exec sh -c 'grep -LE "$0" "$@" || [ $? = 1 ]' '\}[[:space:]]*$' {} + &&
+    [ ! -s "$tmp/err" ] && found_all 2 || unsure "koto's runs can't all be searched for its questions"
   id=$1
   name=anchor-$id
   while [ "$name" != . ]; do
@@ -2273,6 +2360,7 @@ who() {
        elif (.dispatch_role // "worker") != "worker" then "norole"
        else "worker" end) + " " + $n' "$launch" || unsure "niwa's record of how this session was started can't be read"
   sname=${out#* }
+  names="$names $sname $also_named"
   starter=${out%% *}
   case $starter in
   person) kept "a person started this session" ;;
@@ -2305,6 +2393,25 @@ not_needed() {
     ;;
   esac
 }
+
+# runs_again: the mode runs. The answer has words of its own: it's no yes to a removal.
+runs_again() {
+  [ -n "$ids" ] || unsure "niwa named no session"
+  for id in $ids; do ! never_named "$id" || kept "$never names it"; done
+  not_needed "$inst" "one of its koto runs hasn't ended" "its instance"
+  none_imported
+  known "$tmp/run-names"
+  none_copied
+  for id in $ids; do
+    none_elsewhere "$id"
+    job_files "$id"
+    not_needed "$job" "a koto run in its job folder hasn't ended" "its job folder"
+    job_names
+    known "$tmp/job-names"
+  done
+  finish 0 "no koto run needs it"
+}
+[ "$mode" != runs ] || runs_again
 
 # check ID: returns only when nothing speaks against removing the session.
 # How it was found finished is left in $how.
@@ -2369,6 +2476,11 @@ check() {
   # niwa asks about the instance only. After quiet, which goes on only with a job
   # folder that's there and can be read: koto can't decide about any other.
   not_needed "$job" "a koto run in its job folder hasn't ended" "its job folder"
+  if [ "$mode" = last ]; then
+    job_names
+    cat "$tmp/job-names" 2>/dev/null >>"$tmp/jobs-names" ||
+      unsure "the temporary folder can't be written to"
+  fi
   nothing_mounted
   owner_answers "$id"
   passed_on "$id"
@@ -2539,6 +2651,7 @@ fi
 
 how=
 seen=
+names=
 # All of an instance's sessions first: one that the keep list names keeps the
 # others too, before any of them is opened.
 for id in $ids; do who "$id"; done
@@ -2546,6 +2659,6 @@ for id in $ids; do check "$id"; done
 [ -n "$how" ] || unsure "niwa named no session"
 koto_is_new
 [ -z "$seen" ] || named
-[ "$mode" != last ] || nothing_new
+[ "$mode" != last ] || { nothing_new; hand_names; }
 finish 0 "finished: $how$looked"
 }

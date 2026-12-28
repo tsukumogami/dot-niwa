@@ -383,11 +383,14 @@ To keep a worker that looks finished, because more work is coming:
 sh <workspace>/.niwa/answers/finished.sh --keep worker_one-1a2b3c4d
 ```
 
-That beats everything that calls the session finished, `automatic` included. A
-later message to the worker doesn't end it. Only `--undo` does, or a later
-"finished" from the same session. The listing says who asked for it and when.
-`--undo` takes back what is recorded about this one worker, both words if there
-are both, and nothing else.
+That beats everything that calls the session finished, `automatic` included. To
+keep a session that was already reported finished, the session that started it
+records `--keep` on the machine the session runs on. A later message to the
+worker doesn't end it. Only `--undo` does, or a later "finished" from the same
+session. The listing says who asked for it and when. `--undo` takes back what is
+recorded about this one worker, both words if there are both, and nothing else.
+It doesn't keep the worker: one whose koto request is closed still counts as
+finished. So after a `--keep`, run `--undo` only when the worker may go.
 
 Only the session that started the worker can record these. A session that took
 over from it can't. If the one that started the worker is gone for good, a person
@@ -753,10 +756,17 @@ about all marked sessions side by side, ten at most, and the others use its
 answers. Such an answer counts only in the same pass, for the same session, and
 for 20 seconds. Before each removal, the machine's own records are asked once
 more, open questions and waiting messages included. At the end of that look, it
-checks whether a message or a new record of the starter's came in meanwhile, and
-if so, the session stays until the next pass. Both checks have to say that the
-work is over. Then the notes are copied, and niwa makes its own checks and
-removes the session.
+checks whether a message, a new record of the starter's or one that takes a word
+back came in meanwhile, and if so, the session stays until the next pass. Both
+checks have to say that the work is over.
+
+Then the notes are copied. After that koto is asked once more whether one of the
+session's runs needs it or wasn't there during the look, even if that run has
+ended again. And things are compared with how they were before the look: the
+switch file, the two lists beside it, the session's messages, and the records in
+koto's store that may be about the session. If there's such a run, or something
+changed or can't be read, the session stays until the next pass. Otherwise niwa
+makes its own checks and removes the session.
 
 What follows from that for whoever works with these sessions:
 
@@ -797,8 +807,9 @@ open question does.
   session's check, its notes included, gives up after 18, and niwa stops it
   after 20.
 - The look right before a removal has up to 8 seconds for the first session of a
-  pass and 3 for each of the others. It never goes on past the 17th second of that
-  session's check. A session whose longer look ran out of time goes behind the
+  pass and 3 for each of the others. It gets more than 3 only as far as it's over
+  by the 17th second of that session's check. A look that starts late still has 3
+  seconds. A session whose longer look ran out of time goes behind the
   others: each of them has the longer look once before it has it again, and it's put
   back for three passes at most. Its reason ends with "the others go first next
   time".
@@ -807,9 +818,21 @@ open question does.
   listing. Before you switch the clean-up on, measure on that machine how long this
   look takes.
 - If the look right before a removal doesn't end in time, the reason begins with
-  "not finished in time right before the removal, so it stays for now".
-  Either the time ran out, or a message or a new record came in during the look; the
+  "not finished in time right before the removal, so it stays for now". Either
+  the time ran out, or a message or a new record came in during the look; the
   reason says which. The next pass looks again.
+- If the comparison after the copying finds a change, the reason says what
+  changed and ends with "right before the removal, so it stays for now; the next
+  pass looks again". When the switch file says `off` by then, no other session
+  goes in that pass either.
+- A late check that ran out of time keeps its session for 15 minutes, as any
+  other late check that keeps one does. So does a check that niwa stopped during
+  the look or while the notes were copied: its reason ends with "the look was
+  stopped". And so does one whose copying went on into its 15th second: then
+  there's no time left to ask koto again. That last question has 3 seconds.
+  Without an answer in them the session stays, and the next pass looks again. On
+  a machine where that question or the copying always takes too long, such a
+  session stays and has to be removed by hand.
 - 24 seconds after the first late check of a pass, nothing is begun any more. A
   session that gets no turn is listed as "not checked, out of time" and is among
   the first in the next pass. One that the late check kept isn't looked at again
