@@ -3367,6 +3367,83 @@ b/.git"'
   run over.sh
   expect 2 "not finished: nobody has recorded its work as finished"
 
+  # A koto request that was closed since the last look counts like the word.
+  nobody="not finished: nobody has recorded its work as finished"
+  by_request="finished: its koto request is closed"
+  r1=.koto/requests/r1/request.jsonl
+  # next_pass CHANGE: then a pass while others still wait for their turn.
+  next_pass() {
+    prepare "$1"
+    : >"$kept_in/missed"
+    earlier 60
+    run over.sh
+  }
+  lines() { jq -c "$1" "$home/$r1" >"$work/lines" && cat "$work/lines" >"$home/$r1"; }
+  name="over: its request was closed since the last look"
+  said_no
+  sleep 1.1
+  next_pass 'request closed'
+  expect 0 "$by_request"
+  name="over: its request was closed before the last look"
+  said_no
+  next_pass 'request closed; touch -t 202601021200 "$home/$r1"'
+  expect 2 "$nobody"
+  name="over: its request was closed, and koto's folder is another one"
+  said_no
+  sleep 1.1
+  next_pass 'request closed; mv "$home/.koto/requests" "$home/.koto/others"'
+  expect 2 "$nobody"
+  name="over: its request was closed, and koto's folder is set"
+  said_no
+  sleep 1.1
+  koto_home=$home/set
+  next_pass 'request closed; mkdir "$home/set"; mv "$home/.koto/requests" "$home/set/"; cp -R "$home/.koto/sessions" "$home/set/"'
+  unset koto_home
+  counted
+  [ "$said" != "$nobody" ] || fail "said: $said"
+  for change in \
+    'lines "select(.type != \"request.closed\")"' \
+    'lines "if .harness_id? then .harness_id = \"$A\" else . end"' \
+    'printf "{\"type\":\"request.le" >>"$home/$r1"' \
+    'lines "select(.type != \"request.closed\")"; printf "{\"type\":\"request.closed\",\"time" >>"$home/$r1"' \
+    ': >"$home/$r1"' \
+    'rm -r "$home/.koto/requests"; echo "$W request.closed" >"$home/.koto/requests"' \
+    'rm "$home/$r1"; mkdir "$home/$r1"' \
+    'chmod 0 "$home/$r1"' \
+    'chmod 0 "$home/.koto/requests"'; do
+    case $change in chmod*) [ "$(id -u)" != 0 ] || continue ;; esac
+    name="over: a request that doesn't count for the turn: $change"
+    said_no
+    sleep 1.1
+    next_pass "request closed; $change; : >\"\$fake/calls\""
+    expect 2 "$nobody"
+    [ ! -s "$fake/calls" ] || fail "asked koto again"
+    chmod 700 "$home/.koto/requests" 2>/dev/null
+  done
+  name="over: one closed request is looked at once"
+  said_no
+  sleep 1.1
+  next_pass 'request closed ".legs.work.disposition = \"abandoned\""'
+  expect 2 "not finished: its koto request was closed without finished work"
+  : >"$fake/calls"
+  next_pass 'true'
+  expect 2 "not finished: its koto request was closed without finished work"
+  [ ! -s "$fake/calls" ] || fail "asked koto again"
+  name="over: its request was closed, and a question is open"
+  said_no
+  sleep 1.1
+  next_pass 'request closed; echo 1 >"$fake/needed.rc"; echo needed >"$fake/needed"'
+  counted
+  [ "$rc" = 2 ] && [ "$said" != "$nobody" ] || fail "exit $rc, said: $said"
+  name="over: after a pass in which one went first, a closed request waits for the next"
+  said_no
+  sleep 1.1
+  : >"$kept_in/favoured"
+  next_pass 'request closed'
+  expect 2 "$nobody"
+  next_pass 'true'
+  expect 0 "$by_request"
+
   # Those called finished go before the others.
   name="over: one called finished has no turn in this pass"
   said_no
@@ -5556,6 +5633,7 @@ before-remove.sh|rm|-rf?*/niwa-over.??????|fails nothing|tidying up the temporar
 over.sh|rm|-rf?*/niwa-over.??????|fails nothing|tidying up the temporary folder
 over.sh|find|*?-name?niwa-over.*?-mmin?*|fails nothing|tidying up old temporary folders
 over.sh|find|*/tsukumogami/over/?-type?f?-mtime?*|fails nothing|tidying up old notes about passes
+over.sh|find|*/requests/?-type?f*request.jsonl*|fails nothing|which requests were closed, for the order
 over.sh|find|*/ctx/koto/decisions/?-type?f*|fails nothing|who was called finished, for the order
 over.sh|rm|-rf?*/over/missed?*/over/plain|fails nothing|what the last pass left
 over.sh|rm|-f?*/over/first/unit|fails nothing|that it had its turn
@@ -7521,7 +7599,8 @@ EOF
         # Case: "tidying up old notes about passes".
         "over.sh over: "*" find: $pass_notes/ -type f -mtime +60 -exec rm -f {} +") ;;
         # No session's safety depends on it: whether it was called finished, for the order.
-        # Case: "who was called finished, for the order".
+        # Case: "which requests were closed, for the order" and "who was called finished, for the order".
+        "over.sh over: "*" find: $home/.koto/requests/ -type f -name request.jsonl ! -newer $pass_notes/pass -exec grep -lF $W {} +") ;;
         "over.sh over: "*" find: $logs/anchor-$M/ctx/koto/decisions/ -type f ! -newer $pass_notes/pass -exec grep -lF finished:$W {} +") ;;
         # No session's safety depends on it: what the last pass left, for the order.
         # Case: "what the last pass left".

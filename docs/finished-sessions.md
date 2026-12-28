@@ -801,8 +801,9 @@ open question does.
   last answer. One whose look took too long waits until the others have had
   theirs.
 - A session that has just been recorded as finished goes first, in the next pass
-  or the one after it. After a pass that began with such sessions comes one in
-  the usual order, so they can't hold up the rest.
+  or the one after it. So does one whose koto request was just closed. After a
+  pass that began with such sessions comes one in the usual order, so they can't
+  hold up the rest.
 - The late check of all sessions together gives up after 14 seconds. One
   session's check, its notes included, gives up after 18, and niwa stops it
   after 20.

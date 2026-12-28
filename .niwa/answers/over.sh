@@ -2630,14 +2630,19 @@ show_unread() {
 # favoured says that one of them had its turn, and plain that this is a plain pass.
 
 # called_since: the session that started this one recorded it as finished after the
-# last look began. Only a record that names this very session counts, and none that's
-# from the future.
+# last look began, or one of its koto requests was closed since. Only a record that
+# names this very session counts, and none that's from the future.
 called_since() {
   set -- ! -newer "$state/pass"
   [ ! -f "$state/began/$unit" ] || set -- "$@" -newer "$state/began/$unit"
   for id in $ids; do
     case $id in *[!0-9a-f-]*) return 1 ;; esac
     ! never_named "$id" || return 1
+    run find "${KOTO_HOME:-$HOME/.koto}/requests/" -type f -name request.jsonl "$@" -exec grep -lF "$id" {} +
+    mv "$tmp/out" "$tmp/files" || return 1
+    while IFS= read -r file; do
+      ! run jq -es 'any(.[]; .type? == "request.closed")' "$file" || return 0
+    done <"$tmp/files"
     word jq -r '.parent_session_id | strings' ".niwa/sessions/$id.json" || return 1
     case $out in '' | *[!0-9a-f-]*) continue ;; esac
     ! never_named "$out" || continue
