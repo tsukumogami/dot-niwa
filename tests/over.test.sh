@@ -5477,6 +5477,25 @@ EOT
   for r in its_run its_job_run second_job_run; do
     during copy "none, and a question to $r" 2 "$record_came" "$(asks_run "$r")" "" "$two_jobs"
   done
+  # Whether a new record is about somebody else: only jq's one word says so, and only if jq
+  # ended well. In each of these jq answers something else, every time.
+  during question "none, and an unrelated record" 0 "finished: checked again" "$(asks_run nobody)" "" "$two_jobs"
+  while IFS='|' read -r how answers; do
+    for when in question copy; do
+      for r in its_run its_job_run second_job_run "a word to keep it"; do
+        case $r in *" "*) comes=$their_word ;; *) comes=$(asks_run "$r") ;; esac
+        during "$when" "whom a new record is about ($how), and it's $r" 2 "$record_came" "$comes" \
+          "also jq '-?s?--arg?run*' ': >\"\$HOME/failed\"; $answers'" "$two_jobs"
+      done
+    done
+  done <<'EOT'
+nothing|exit 0
+fails|exit 5
+another word|echo true; exit 0
+the word twice|echo others; echo others; exit 0
+more after the word|echo others too; exit 0
+the word, and fails|echo others; exit 5
+EOT
   during copy "none, and a run that began and ended" 2 "$not it has a koto run that wasn't there during the last look" "$began_too" "" "$two_jobs; log_of late-one"
   while IFS='|' read -r tool called_with what; do
     for how in fails nothing half; do

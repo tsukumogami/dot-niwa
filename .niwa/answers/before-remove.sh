@@ -309,7 +309,8 @@ same() {
 # last question reads. The number that koto gives a run it moves aside is taken off here as
 # over.sh takes it off. Ends with 2 if it can't be told what changed: awk may end well
 # although a full disk swallowed its answer, so the last line has to be a dot, which is no
-# record's line.
+# record's line. And only the word "others" says that a record isn't about the unit: that jq
+# ended well doesn't show that it read it.
 about_others() {
   awk 'NR == FNR { was[$0]; next } $0 in was { delete was[$0]; next } { print "> " $0 } END { for (n in was) print "< " n; print "." }' \
     "$late/.$$.before.records" "$late/.$$.after.records" >"$late/.$$.changes" 2>/dev/null || return 2
@@ -322,10 +323,11 @@ about_others() {
     esac
     # shellcheck disable=SC2016
     run=${line%/ctx/koto/decisions/*}
-    jq -es --arg run "${run##*/}" --arg its "$unit ${NIWA_SESSION_IDS-}" --rawfile names "$late/.$$.names" '
-      length == 1 and (.[0] | type == "object") and ($names | endswith("\n.\n"))
+    about=$(jq -rs --arg run "${run##*/}" --arg its "$unit ${NIWA_SESSION_IDS-}" --rawfile names "$late/.$$.names" '
+      if length == 1 and (.[0] | type == "object") and ($names | endswith("\n.\n"))
       and ((tojson + "\n" + $run | . + "\n" + gsub("(_r[0-9]+|~[0-9]+)+(?![A-Za-z0-9_-])"; "")) as $t | all(($its | splits(" +")), ($names | splits("\n"));
-        . == "" or . == "." or (. as $n | $t | contains($n) | not)))' "$line" || return 1
+        . == "" or . == "." or (. as $n | $t | contains($n) | not)))
+      then "others" else "the unit" end' "$line") && [ "$about" = others ] || return 1
   done <"$late/.$$.changes" >/dev/null 2>&1
   [ "$line" = . ] || return 2
 }
