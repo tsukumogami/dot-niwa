@@ -11,7 +11,8 @@
 #         and pull requests.
 #   last  asked by before-remove.sh right before niwa removes a session that
 #         late called finished: what over asks, and open questions, once more
-#         and from this machine's own copy, which takes a moment.
+#         and from this machine's own copy, which takes a moment. A number
+#         from 3 to 8 after it is how many seconds it has, and without one 3.
 #   full  the same as late, also while removal is switched off, for
 #         finished-list.sh. niwa never runs it.
 #   automatic
@@ -91,7 +92,8 @@ oldest_koto=0.63.0
 
 mode=${1:-over}
 case $mode in
-over | last | store) limit=3 ;;
+over | store) limit=3 ;;
+last) case ${2-} in [3-8]) limit=$2 ;; *) limit=3 ;; esac ;;
 late) limit=14 ;; # koto's shared store alone can take six
 full | automatic | unread) limit=40 ;;
 *)

@@ -796,6 +796,16 @@ open question does.
 - The late check of all sessions together gives up after 14 seconds. One
   session's check, its notes included, gives up after 18, and niwa stops it
   after 20.
+- The look right before a removal has up to 8 seconds for the first session of a
+  pass and 3 for each of the others. It never goes on past the 17th second of that
+  session's check. A session whose longer look ran out of time goes behind the
+  others: each of them has the longer look once before it has it again, and it's put
+  back for three passes at most. Its reason ends with "the others go first next
+  time".
+- A session whose look right before the removal never ends costs up to 8 seconds in
+  every pass. niwa's lines for the pass name it with the reason below, not the
+  listing. Before you switch the clean-up on, measure on that machine how long this
+  look takes.
 - If the look right before a removal doesn't end in time, the reason begins with
   "not finished in time right before the removal, so it stays for now".
   Either the time ran out, or a message or a new record came in during the look; the

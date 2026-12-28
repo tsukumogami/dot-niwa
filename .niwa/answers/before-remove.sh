@@ -39,6 +39,8 @@ all_secs=18        # for everything here; niwa stops this script after 20
 late_secs=20       # an answer of the late check counts this long, from the pass's start
 last_secs=24       # this long after the first call of a pass nothing is begun any more.
                    # niwa's pass has 30, and over.sh had some of them before
+look_secs=8        # for the first last look of a pass; any other has three
+look_end=17        # that look is over this long after this script began
 pass_gap=35        # seconds after which a call belongs to a new pass
 at_once=10         # how many sessions the late check looks at in one pass
 max_file=1048576   # bytes in one file
@@ -103,6 +105,10 @@ fi
 # A pass is known by when it began and by niwa's process, which started this
 # script. An answer from another pass is never used.
 late=$memory/.late
+# Whose longer look ran out of time. The first last look of a pass gets more time than
+# the others, and one that always hangs mustn't have it every time. So each has it
+# once before anybody has it again, or is put back three times at most.
+behind=$memory/.behind
 later() {
   printf '%s\n' "$unit" 2>/dev/null >>"$memory/.waiting"
   rm -f "$memory/$unit"
@@ -151,6 +157,8 @@ case $since in '' | *[!0-9]* | ???????????*) since=0 ;; esac
 if [ "$from" != "$PPID" ] || [ "$started" -lt "$since" ] || [ $((started - since)) -ge "$pass_gap" ]; then
   since=$started
   pass=$since-$PPID
+  # Somebody was put back, but nobody took the longer look instead.
+  if [ -e "$late/.back" ] && [ ! -e "$late/.long" ]; then rm -rf "$behind"; fi
   { mkdir -p "$memory" && rm -rf "$late" && mkdir "$late" && echo "$since $PPID" >"$memory/.pass"; } 2>/dev/null ||
     keep "couldn't check: the time a pass takes can't be noted"
   # In place while this runs, for a run niwa has to stop.
@@ -208,16 +216,52 @@ esac
 [ "$rc" != none ] || judge 0 "" "the late check"
 judge "$rc" "$(printf '%s\n' "$answer" | sed '$d')" "the late check"
 
+# others_first: another session that this pass still has to look at, and that the late
+# check called finished, hasn't had the longer look yet.
+others_first() {
+  while IFS= read -r u && IFS= read -r path && IFS= read -r ids; do
+    [ "$u" != "$unit" ] && [ ! -e "$behind/$u" ] && grep -q '^finished: ' "$late/$u" 2>/dev/null && return 0
+  done 2>/dev/null <"$late/.chosen"
+  return 1
+}
+# longer: this one has the longer look, as long as there's time. Noted before it begins.
+longer() {
+  [ ! -e "$late/.long" ] || return 1
+  if [ -e "$behind/$unit" ]; then
+    others_first || rm -rf "$behind"
+    # One line for each time it was put back, after the first one. The fourth pass is
+    # its own again, whatever the others do.
+    if [ -e "$behind/$unit" ] && [ "$(wc -l <"$behind/$unit")" -le 3 ]; then
+      echo "$started" >>"$behind/$unit" && echo "$unit" >"$late/.back"
+      return 1
+    fi
+  fi
+  now=$(date +%s)
+  case $now in *[!0-9]*) return 1 ;; ??????????) ;; *) return 1 ;; esac
+  [ "$now" -ge "$started" ] || return 1
+  # Nor does it go on after the time when the pass begins nothing any more.
+  left=$((look_end - (now - started)))
+  [ $((last_secs - (now - since))) -ge "$left" ] || left=$((last_secs - (now - since)))
+  [ "$left" -ge "$look_secs" ] || look_secs=$left
+  [ "$look_secs" -gt 3 ] || return 1
+  mkdir -p "$behind" && echo "$started" >"$behind/$unit" && echo "$unit" >"$late/.long"
+}
+longer 2>/dev/null || look_secs=3
+
 # Something may have been asked or written since.
-answer=$(sh "${0%/*}/over.sh" last </dev/null 2>/dev/null)
+answer=$(sh "${0%/*}/over.sh" last "$look_secs" </dev/null 2>/dev/null)
 rc=$?
 why=$(printf '%s\n' "$answer" | tail -n 1)
 case $rc:$why in
 "2:not finished in time right before the removal, "*)
   rm -f "$memory/$unit"
+  # Only one whose time ran out waits for the others, not one that something came in for.
+  case $why in *"took longer than "*) ;; *) rm -f "$behind/$unit" ;; esac
+  [ ! -e "$behind/$unit" ] || why="$why; the others go first next time"
   keep "$why"
   ;;
 esac
+rm -f "$behind/$unit"
 judge "$rc" "$answer" "the last check"
 # What it said about its looks on questions, which the last line here repeats.
 looked=

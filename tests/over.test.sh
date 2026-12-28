@@ -3723,6 +3723,105 @@ EOF
   rm "$fake/questions.wait" "$memory/.pass"
   run before-remove.sh
   expect 0 "finished:"
+  # The first last look of a pass has eight seconds, and any other three.
+  again="; the others go first next time"
+  took="$no_time reading the records took longer than"
+  # ran_out NAME REST: its reason ends with that.
+  ran_out() {
+    answered "$1" 2 "$took $2"
+    [ "$(tail -n 2 "$work/case/said.$1" | head -n 1)" = "$took $2" ] || fail "$1 says more: $(cat "$work/case/said.$1")"
+  }
+  name="pass: the first last look has more time, and only that one"
+  three
+  for i in "" ".anchor-$A"; do echo 5 >"$fake/questions$i.wait"; done
+  pass unit a b
+  answered unit 0 "finished:"
+  ran_out a "3 seconds"
+  answered b 0 "finished:"
+  # niwa asks about the one that always hangs first, every time.
+  name="pass: one that always hangs, and two that need the time"
+  three
+  sibling c "$C"
+  rm "$inst/.niwa/retired.json"
+  echo 30 >"$fake/questions.anchor-$A.wait"
+  for i in "$B" "$C"; do echo 5 >"$fake/questions.anchor-$i.wait"; done
+  pass a b c
+  ran_out a "8 seconds$again"
+  ran_out b "3 seconds"
+  ran_out c "3 seconds"
+  name="pass: it was put back, so the first healthy one goes"
+  pass a b c
+  ran_out a "3 seconds$again"
+  answered b 0 "finished:"
+  ran_out c "3 seconds"
+  rm -r "$root/b" "$root/.niwa/sessions/$B.json"
+  name="pass: and then the second"
+  pass a c
+  ran_out a "3 seconds$again"
+  answered c 0 "finished:"
+  rm -r "$root/c" "$root/.niwa/sessions/$C.json"
+  name="pass: with nobody else there it has the time again"
+  pass a
+  ran_out a "8 seconds$again"
+  name="pass: it waits for nobody who isn't called finished"
+  three
+  for f in "$fake/questions" "$fake/questions.anchor-$B"; do
+    jq -c '.questions = [{id: "q1"}]' "$f" >"$work/new"
+    cat "$work/new" >"$f"
+  done
+  echo 30 >"$fake/questions.anchor-$A.wait"
+  pass a b unit
+  answered b 2 "$not a question"
+  answered unit 2 "$not a question"
+  ran_out a "8 seconds$again"
+  echo 5 >"$fake/questions.anchor-$A.wait"
+  pass a b unit
+  answered a 0 "finished:"
+  name="pass: it waits for another one that niwa never comes to"
+  three
+  echo 30 >"$fake/questions.anchor-$A.wait"
+  pass a
+  echo 5 >"$fake/questions.anchor-$A.wait"
+  pass a
+  ran_out a "3 seconds$again"
+  name="pass: but only once"
+  pass a
+  answered a 0 "finished:"
+  # Two that need the time, and one that hangs. The first of the two always takes the long
+  # look and stays all the same: something comes in for it every time.
+  name="pass: one that was put back three times has the time again"
+  three
+  rm "$inst/.niwa/retired.json"
+  echo 30 >"$fake/questions.anchor-$A.wait"
+  starter=$home/.koto/sessions/anchor-$M/ctx/koto/decisions
+  : >"$home/coming"
+  its_koto "decisions open" "[ ! -e "\$HOME/coming" ] || { /bin/mkdir -p $starter; echo '{"kind":"judgment","decision":{}}' >"$starter/\$\$"; }"
+  for i in 1 2 3 4; do
+    pass a b
+    ran_out a "$([ "$i" = 1 ] && echo 8 || echo 3) seconds$again"
+    answered b 2 "$no_time a message or a new record came in"
+  done
+  rm "$home/coming"
+  echo 5 >"$fake/questions.anchor-$A.wait"
+  pass a b
+  answered a 0 "finished:"
+  name="pass: the last look after a late check that took all its time"
+  three
+  echo 30 >"$fake/questions.wait"
+  : >"$fake/questions.anchor-$A.hang"
+  s=$(date +%s)
+  pass unit
+  t=$(($(date +%s) - s))
+  ran_out unit "3 seconds"
+  [ "$t" -le 18 ] || fail "took $t seconds, not 17"
+  name="pass: the last look near the end of the pass"
+  three
+  echo 30 >"$fake/questions.anchor-$A.wait"
+  then='cd "$HOME/.local/state/tsukumogami/kept-sessions"; read -r at of <.pass; at=$(date +%s); echo "$((at - 18)) $of" >.pass
+    { sed "\$d" .late/a; echo "$((at - 18))-$of $(tail -n 1 .late/a | cut -d " " -f 2-)"; } >.new; cat .new >.late/a; rm -f .late/.long; cd "$OLDPWD"' \
+    pass unit a
+  case $(cat "$work/case/said.a") in "$took "[456]" seconds$again"*) ;; *) fail "a got: $(cat "$work/case/said.a")" ;; esac
+  counted
   name="pass: a session a manager retired isn't asked about"
   three
   edit "$root/a/.niwa/retired.json" '.marked_by.writer = "retire"'
