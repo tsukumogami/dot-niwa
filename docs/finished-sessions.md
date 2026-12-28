@@ -795,7 +795,7 @@ open question does.
   after 20.
 - If the look right before a removal doesn't end in time, the reason begins with
   "not finished in time right before the removal, so it stays for now". Nothing
-  was found that keeps the session; the time ran out, and a later pass looks
+  was found that keeps the session; the time ran out. The next pass looks
   again.
 - 24 seconds after the first late check of a pass, nothing is begun any more. A
   session that gets no turn is listed as "not checked, out of time" and is among

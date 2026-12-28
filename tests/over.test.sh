@@ -69,7 +69,8 @@ cat >"$stand/koto" <<'EOF'
 # Answers from files in $HOME/fake: <name>.shared for the configured store,
 # <name>.local for this machine's copy. <name>.rc is the exit status,
 # <name>.err goes to standard error, <name>.slow makes the configured store wait three seconds and
-# <name>.hang for good. A session can have files of its own, <name>.anchor-<id>.
+# <name>.hang for good. <name>.wait makes this machine's copy wait as many seconds as it
+# says, so only the last look. A session can have files of its own, <name>.anchor-<id>.
 f=$HOME/fake
 store=shared
 [ "${KOTO_SESSION_BACKEND-}" = local ] && store=local
@@ -103,6 +104,7 @@ printf '%s\n' "$*" >>"$f/args"
 [ -e "$f/leak" ] && printf 'the token is %s\n' "${GH_TOKEN-}" >&2
 [ -e "$f/$n.hang" ] && exec /bin/sleep 30
 [ "$store" = shared ] && [ -e "$f/$n.slow" ] && /bin/sleep 3
+[ "$store" = local ] && [ -e "$f/$n.wait" ] && read -r s <"$f/$n.wait" && /bin/sleep "$s"
 [ -e "$f/$n.err" ] && /bin/cat "$f/$n.err" >&2
 if [ -e "$f/$n.$store" ]; then /bin/cat "$f/$n.$store"; elif [ -e "$f/$n" ]; then /bin/cat "$f/$n"; fi
 rc=0
@@ -3593,6 +3595,7 @@ EOF
   t=$(($(date +%s) - s))
   expect 2 "$no_time reading the records took longer than 14 seconds"
   [ "$t" -le 17 ] || fail "took $t seconds, not 14"
+  [ -e "$memory/unit" ] || fail "asks about it again in the next pass"
 
   # --- before-remove.sh: several sessions in one pass ---
   waits="$unsure not checked, out of time; it's among the first in the next pass"
@@ -3687,6 +3690,15 @@ EOF
   for u in unit a b; do answered "$u" 2 "$no_time reading the records took longer"; done
   [ "$t" -le 18 ] || fail "took $t seconds, not 14"
   [ ! -e "$store" ] || fail "copied notes"
+  name="before-remove: the time runs out in the last look"
+  start
+  echo 30 >"$fake/questions.wait"
+  run before-remove.sh
+  expect 2 "$no_time reading the records took longer than"
+  name="before-remove: the next pass looks afresh"
+  rm "$fake/questions.wait" "$memory/.pass"
+  run before-remove.sh
+  expect 0 "finished:"
   name="pass: a session a manager retired isn't asked about"
   three
   edit "$root/a/.niwa/retired.json" '.marked_by.writer = "retire"'

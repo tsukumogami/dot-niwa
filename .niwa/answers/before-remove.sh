@@ -76,7 +76,8 @@ esac
 
 # niwa asks about a marked session again in every pass, so before every
 # `niwa dispatch`, and the late check takes seconds. So a session kept here
-# stays kept for a while with the same reason. A yes is never remembered.
+# stays kept for a while with the same reason. A yes is never remembered, and
+# neither is a last look that wasn't finished in time: that found nothing.
 unit=${inst##*/}
 case $unit in
 '' | .* | *[!A-Za-z0-9._+-]*) keep "couldn't check: the instance has an unexpected name" ;;
@@ -209,7 +210,15 @@ judge "$rc" "$(printf '%s\n' "$answer" | sed '$d')" "the late check"
 
 # Something may have been asked or written since.
 answer=$(sh "${0%/*}/over.sh" last </dev/null 2>/dev/null)
-judge "$?" "$answer" "the last check"
+rc=$?
+why=$(printf '%s\n' "$answer" | tail -n 1)
+case $rc:$why in
+"2:not finished in time right before the removal, "*)
+  rm -f "$memory/$unit"
+  keep "$why"
+  ;;
+esac
+judge "$rc" "$answer" "the last check"
 # What it said about its looks on questions, which the last line here repeats.
 looked=
 case $why in *"; no open question "*) looked="; no open question ${why##*"; no open question "}" ;; esac
