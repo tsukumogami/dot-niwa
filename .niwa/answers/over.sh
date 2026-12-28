@@ -493,6 +493,17 @@ ask_koto() {
   pass_on "$tmp/err"
   return 1
 }
+# no_origin: koto's answer about who started this session doesn't count. When all it
+# said beside the answer is that it can't read every anchor's log, the reason says so.
+no_origin() {
+  if [ "$koto_rc" = 0 ] && line "$tmp/err"; then
+    case $out in "warning: can't read every anchor's log, so an earlier anchor may be missing from the ties: "?*)
+      unsure "koto can't read every anchor's log on this machine; nothing is removed until somebody has looked"
+      ;;
+    esac
+  fi
+  unsure "koto can't say which session started this one"
+}
 # runs_in FOLDER: koto's list of the runs in it, from this machine's files.
 runs_in() { run_koto env KOTO_SESSION_BACKEND=local koto session list --execution-dir "$1" && [ ! -s "$tmp/err" ]; }
 # pass_on FILE: koto's own words, for finished-list.sh. Never with a sign-in, and not
@@ -875,7 +886,7 @@ ended_well() {
 # answers, from before finished.sh first looked. Only the latest word counts. They're
 # left in $named, $confirmed, $outside and $as_of, and the word's own time in $worded.
 said_finished() {
-  ask_koto session origin "anchor-$1" || unsure "koto can't say which session started this one"
+  ask_koto session origin "anchor-$1" || no_origin
   # shellcheck disable=SC2016
   word jq -rs --arg a "anchor-$1" '
     if length != 1 or .[0].session != $a then error("odd") else .[0].origin end
@@ -1174,7 +1185,7 @@ owner_answers() {
   # This asks koto's shared store too, and fails when it can't be reached.
   case $mode in
   over | last) ;;
-  *) ask_koto session origin "anchor-$1" || unsure "koto can't say which session started this one" ;;
+  *) ask_koto session origin "anchor-$1" || no_origin ;;
   esac
   [ -z "$asked_owner$unplaced" ] || none_outside
   [ -n "$asked_owner$unplaced" ] || return 0

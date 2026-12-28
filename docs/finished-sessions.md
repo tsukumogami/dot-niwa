@@ -238,6 +238,11 @@ was copied from another one. If its line about the import is missing or can't be
 read, every session that would otherwise go is under "Couldn't check", with the
 full path of that log. Nothing is removed until somebody has looked at it.
 
+koto may also say that it can't read the log of every session's anchor on the
+machine. Then every session that would otherwise go is under "Couldn't check" with
+that reason, and nothing is removed until somebody has looked. The listing with
+`--read-only`, below, doesn't show this case.
+
 A koto log that ends in half a line stops every removal too. The scripts look at
 the end of each log before they ask koto anything, and look once more if one
 isn't whole, since it may just be being written. If it still isn't, or a log

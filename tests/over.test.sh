@@ -2855,6 +2855,29 @@ EOT
   counted
   case $said in *"Nothing can be removed now"* | *"half a line"*) fail "printed: $said" ;; esac
 
+  # koto says that it can't read the log of every anchor. The session stays, and the
+  # reason says why. Any other words beside the answer keep it with the usual one.
+  anchors="warning: can't read every anchor's log, so an earlier anchor may be missing from the ties: anchor-x"
+  looked="koto can't read every anchor's log on this machine; nothing is removed until somebody has looked"
+  usual="koto can't say which session started this one"
+  late "koto can't read every anchor's log" 2 "$unsure $looked" 'echo "$anchors" >"$fake/origin.err"'
+  late "koto can't read the logs of more anchors" 2 "$unsure $looked" 'echo "$anchors, anchor-y, anchor-z and 9 more" >"$fake/origin.err"'
+  late "koto can't read every anchor's log, asked again after the questions" 2 "$unsure $looked" \
+    "asks \"\$O\"; answers $t1; word_says 000000000009; echo \"\$anchors\" >\"\$fake/later\"; its_koto 'decisions history' '/bin/cp \"\$HOME/fake/later\" \"\$HOME/fake/origin.err\"'"
+  late "another warning" 2 "$unsure $usual" 'echo "warning: can'\''t read the store, so an earlier anchor may be missing" >"$fake/origin.err"'
+  late "koto can't read every anchor's log, and says more after it" 2 "$unsure $usual" '{ echo "$anchors"; echo "warning: stale"; } >"$fake/origin.err"'
+  late "koto can't read every anchor's log, and says more before it" 2 "$unsure $usual" '{ echo "warning: stale"; echo "$anchors"; } >"$fake/origin.err"'
+  late "koto can't read every anchor's log, and half a line follows" 2 "$unsure $usual" '{ echo "$anchors"; printf "warning: st"; } >"$fake/origin.err"'
+  late "koto's words about its anchors are cut off" 2 "$unsure $usual" 'printf "%s" "$anchors" >"$fake/origin.err"'
+  late "koto can't read every anchor's log, and fails" 2 "$unsure $usual" 'echo "$anchors" >"$fake/origin.err"; echo 1 >"$fake/origin.rc"'
+  name="finished-list: koto can't read every anchor's log"
+  start
+  echo "$anchors" >"$fake/origin.err"
+  run finished-list.sh
+  counted
+  case $said in *"$unsure $looked"* | *"$looked"*) ;; *) fail "printed: $said" ;; esac
+  case $said in *"Would go: 1"*) fail "would go: $said" ;; esac
+
   # --- Open questions and pull requests: only the late check can read them ---
   question='edit "$fake/questions" ".questions = [{id: \"q1\"}]"'
   pull='edit "$fake/gh" ".data.b0.open.nodes = [{number: 7}]"'
