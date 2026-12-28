@@ -751,6 +751,9 @@ suite() {
     'starter=$home/.koto/sessions/anchor-$M/ctx/koto/decisions; its_koto "decisions open" "/bin/mkdir -p $starter; : >$starter/000000000001"'
   mode_case last "a question comes in during the look" 2 "$not a question" \
     'echo "{\"v\": 1, \"at\": \"$O\", \"questions\": [{\"id\": \"q1\"}]}" >"$work/case/more"; its_koto "session needed" "/bin/cat $work/case/more >$fake/questions"'
+  mode_case last "a message waits by the job record since" 2 "$not a message is still waiting" 'edit "$state" ".inFlight = {queued: 1}"'
+  mode_case last "a message begins to wait during the look" 2 "$came" \
+    'jq -c ".inFlight = {queued: 1}" "$state" >"$work/case/more"; its_koto "decisions open" "/bin/cat $work/case/more >$state"'
   mode_case last "switched off since" 2 "$now_ok: removing finished sessions was switched off again" 'rm "$switch"'
   name="last: what it asks"
   start
@@ -1406,6 +1409,14 @@ EOF
       for f in '.state = "blocked"' '.tempo = "blocked"' '.needs = "x"' '.needsAsk = {q: 1}' '.needsAsk = true' '.needs = ["x"]' '.block = "x"' '.block = {reason: "x"}'; do
         mode_case "$m" "$n done, but $f" 2 "$open_end" "said_by $way"'; edit "$state" "$f"'
         mode_case "$m" "$n stopped, but $f" 2 "$open_end" "said_by $way"'; ended_as stopped idle 11:00:01 "$f"'
+      done
+      mode_case "$m" "$n a message waits by the job record" 2 "$not a message is still waiting for this session" \
+        "said_by $way"'; edit "$state" ".inFlight = {tasks: 0, queued: 1}"'
+      for f in 'del(.inFlight)' '.inFlight = null' '.inFlight = {tasks: 0}' '.inFlight = {queued: null}' '.inFlight = {queued: 0}'; do
+        mode_case "$m" "$n no message waits: $f" 0 "$yes" "said_by $way"'; edit "$state" "$f"'
+      done
+      for f in '.inFlight = {queued: "1"}' '.inFlight = {queued: -1}' '.inFlight = {queued: []}' '.inFlight = 1'; do
+        mode_case "$m" "$n state.json with $f" 2 "$odd_state" "said_by $way"'; edit "$state" "$f"'
       done
       mode_case "$m" "$n nothing open, in every way to say so" 0 "$yes" \
         "said_by $way"'; edit "$state" ".needs = \"\" | .needsAsk = null | .block = {}"'

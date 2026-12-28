@@ -536,6 +536,7 @@ These are the conditions on which the clean-up lets a session go:
    its job folder, must not show anything open for a person: `state` or `tempo`
    that says `blocked`, or something in `needs`, `needsAsk` or `block`. Then it
    stays, whatever was said about it. Answer it, or clean it up by hand.
+   It stays too while that record counts a waiting message, in `inFlight.queued`.
    It also stays when the last entry of `timeline.jsonl` there says `blocked`: it
    stood at a question when it was stopped. The same goes for a `blocked` entry
    anywhere in that file, if no turn has ended since: a session that is woken adds

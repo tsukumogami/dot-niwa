@@ -568,6 +568,9 @@ unread() {
 jq_time='def t: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z\\z")
   then sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 else error("not a time") end; '
 
+# For jq: how many messages wait, by Claude Code's record. An older one doesn't say.
+jq_queued='def queued: (if .inFlight == null then null elif .inFlight | type == "object" then .inFlight.queued else error("odd") end)
+  | if . == null then 0 elif type == "number" and . >= 0 then . else error("odd") end; '
 # For jq: what koto couldn't read of a question's history. With this machine's own copy
 # it always says that it didn't ask the shared store.
 jq_unread='def unread_parts($here): (if has("unread") then .unread else [] end)
@@ -830,15 +833,17 @@ job_files() {
 nothing_open() {
   job_files "$1"
   # shellcheck disable=SC2016
-  word jq -rs "$jq_time"'
+  word jq -rs "$jq_time$jq_queued"'
     def text: if type == "string" and . != "" then . else error("odd") end;
     if length != 1 then error("odd") else .[0] end
     | (.state | text) as $state | (.tempo | text) as $tempo
     | if (.updatedAt | t) > now then error("odd") else . end
     | if $state == "blocked" or $tempo == "blocked" or any(.needs, .needsAsk, .block; IN(null, false, "", [], {}) | not) then "open"
+      elif queued > 0 then "waiting"
       elif $state == "done" then "done \(.updatedAt)" else "other \(.updatedAt)" end' "$job/state.json" ||
     unsure "its job folder can't be read: state.json isn't as expected"
   [ "$out" != open ] || unfinished "its last turn ended with something open for a person; answer it, or clean the session up by hand"
+  [ "$out" != waiting ] || unfinished "a message is still waiting for this session"
   rec_state=${out%% *}
   rec_time=${out#* }
   # A stop can clear the question from state.json. The timeline still has it: a
@@ -876,6 +881,14 @@ ended_well() {
     unfinished "nobody called it finished, and Claude Code's record doesn't show that its last turn ended with nothing open"
 }
 
+# waits_now ID: whether Claude Code's record counts a message that waits for it.
+waits_now() {
+  job_files "$1"
+  word jq -rs "$jq_queued"'if length != 1 then error("odd") else .[0] end | if queued > 0 then "yes" else "no" end' "$job/state.json" ||
+    unsure "its job folder can't be read: state.json isn't as expected"
+  [ "$out" = yes ]
+}
+
 # --- Is the work recorded as finished? ---
 
 # What can still change while the last look goes on, although it's read early: a
@@ -901,6 +914,7 @@ nothing_new() {
     IFS= read -r was 2>/dev/null <"$tmp/messages.$id"
     messages_of "$id"
     [ -n "$there" ] && [ "$there" = "$was" ] || came_in
+    ! waits_now "$id" || came_in
     [ -f "$tmp/words.$id" ] || continue
     was=
     { IFS= read -r from && IFS= read -r was; } 2>/dev/null <"$tmp/words.$id"
