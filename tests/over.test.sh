@@ -17,6 +17,10 @@
 # last line of each gives the number of its cases and a sum over their names, and
 # tests/over-parts.sh compares the two.
 # Needs jq and git.
+#
+# Most cases run on a copy of over.sh in which one line is changed: looks that have three
+# seconds have nine there, so that a slow machine doesn't turn a case red that isn't about
+# time. The cases about time run on the scripts as they are, and so do a few ordinary ones.
 set -u
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -132,6 +136,18 @@ mkdir -p "$base/home/fake" "$base/home/.config/tsukumogami" "$base/home/.koto/re
   "$base/home/.claude/projects/p" "$base/home/.claude/sessions" "$base/home/.claude/jobs/11111111/tmp" \
   "$base/$ws/.niwa/sessions" "$base/$ws/.niwa/answers" "$base/$ws/.niwa-launch" "$base/$ws/.niwa-lineage" "$base/$ws/unit/.niwa" "$base/$ws/unit/public"
 cp "$scripts"/*.sh "$base/$ws/.niwa/answers/"
+# Nine at most: the note about a pass has one digit for the seconds that were used.
+roomy=$work/roomy.sh
+three='^pass_secs=3 #'
+if [ "$(grep -c "$three" "$scripts/over.sh")" != 1 ] || [ "$(grep -c '^pass_secs=' "$scripts/over.sh")" != 1 ]; then
+  echo "FAIL: over.sh doesn't have the one line that begins with \"pass_secs=3 #\", so its cases can't be given more time"
+  exit 1
+fi
+sed "s/$three/pass_secs=9; [ \"\$limit\" != 3 ] || limit=9 #/" "$scripts/over.sh" >"$roomy"
+if [ "$(diff "$scripts/over.sh" "$roomy" | grep -c '^>')" != 1 ] || ! cp "$roomy" "$base/$ws/.niwa/answers/over.sh"; then
+  echo "FAIL: the copy of over.sh with more time isn't the script with one line changed"
+  exit 1
+fi
 printf 'on\nkoto 900.62.0\n' >"$base/home/.config/tsukumogami/remove-finished-sessions"
 : >"$base/home/.config/tsukumogami/sessions-never-searched"
 : >"$base/$ws/.niwa-launch/x" # niwa keeps other files there too
@@ -214,7 +230,11 @@ start() {
   state=$home/.claude/jobs/11111111/state.json
   timeline=$home/.claude/jobs/11111111/timeline.jsonl
   edit "$sess" '.instance_path = $p' --arg p "$inst"
+  [ -z "$unchanged" ] || delivered
 }
+# delivered: the case runs on over.sh as it is. While $unchanged is set, every case does.
+unchanged=
+delivered() { cp "$scripts/over.sh" "$root/.niwa/answers/over.sh"; }
 # prepare COMMANDS: what a case changes first. One of them that fails is a fault of the
 # case: it's written down, and the test fails at its end. Never call this after || or &&,
 # where bash wouldn't notice.
@@ -696,6 +716,19 @@ suite() {
   late "a closed request and a merged pull request" 0 "finished: its koto request is closed" 'request closed'
   over "niwa names it with a trailing slash" 0 "finished:" 'inst=$inst/'
 
+  # --- The same on over.sh as it is, from start to end ---
+  unchanged=yes
+  for m in over late last; do
+    mode_case "$m" "as it is: the manager says so" 0 "finished: the session that started it says so"
+    cmp -s "$scripts/over.sh" "$root/.niwa/answers/over.sh" || fail "that isn't over.sh as it is"
+    mode_case "$m" "as it is: an open question" 2 "$not a question it asked is still open" 'asks "$O"'
+    mode_case "$m" "as it is: its transcript can't be read" 2 "$unsure" 'echo "{" >>"$script"'
+  done
+  unchanged=
+  # Anywhere else a look may take longer than three seconds.
+  over "a look of more than three seconds has the time here" 0 "finished:" 'echo 1 >"$fake/word.slow"; echo 1 >"$fake/origin.slow"'
+  mode_case last "a look of more than three seconds has the time here" 0 "finished:" 'echo 4 >"$fake/word.wait"'
+
   # --- What a yes says, in full and at its longest, and which looks it names ---
   # exactly MODE REASON CHANGE: the whole reason, which niwa keeps uncut.
   exactly() {
@@ -718,8 +751,8 @@ suite() {
   skipped() {
     name="$1: without $2, the reason doesn't name that look"
     start
-    grep -vxF "  $2 \"\$id\"" "$scripts/over.sh" >"$root/.niwa/answers/over.sh"
-    ! cmp -s "$scripts/over.sh" "$root/.niwa/answers/over.sh" || fail "over.sh doesn't have that look"
+    grep -vxF "  $2 \"\$id\"" "$roomy" >"$root/.niwa/answers/over.sh"
+    ! cmp -s "$roomy" "$root/.niwa/answers/over.sh" || fail "over.sh doesn't have that look"
     run over.sh "$1"
     expect 0 "$3"
     [ "$last" = "$3" ] || fail "said \"$last\""
@@ -772,7 +805,7 @@ suite() {
   expect 0 "finished:"
 
   # --- Every number has one place, at the top of over.sh ---
-  number() { sed "s/^$1=[0-9]*/$1=$2/" "$scripts/over.sh" >"$root/.niwa/answers/over.sh"; }
+  number() { sed "s/^$1=[0-9]*/$1=$2/" "$roomy" >"$root/.niwa/answers/over.sh"; }
   over "other hours of quiet" 2 "$not its last work was less than 900000 hours ago" 'auto; number idle_hours 900000'
   over "fewer hours of quiet" 0 "finished:" 'auto; number idle_hours 2; edit "$fake/runs" ".sessions[1].finished_at = \"$(hours 3)\""'
   over "as many hours as now" 2 "$not its last work was less than 6 hours ago" 'auto; edit "$fake/runs" ".sessions[1].finished_at = \"$(hours 3)\""'
@@ -2495,15 +2528,15 @@ EOT
     mode_case "$m" "koto has no name for it, so it's the host's" 0 "finished:" "$ok; : >\"\$fake/machine\"; echo 1 >\"\$fake/machine.rc\"; $as_host"
     mode_case "$m" "the logs have the host's name, and koto another" 2 "$away" "$ok; $as_host"
   done
-  over "koto hangs at an answer's history" 2 "$unsure reading the records took longer" "asks \"\$O\"; answers $t1; word_says 000000000009; : >\"\$history.hang\""
-  over "koto hangs at the copies of a run's questions" 2 "$unknown: that took longer" 'removed r9; : >"$copies.hang"'
-  over "the search of its transcripts hangs" 2 "$blind: that took longer" "$lost; says r9; "'its grep "case \$* in *-rlF*) exec /bin/sleep 30 ;; esac; exec \$real \"\$@\""'
+  over "koto hangs at an answer's history" 2 "$unsure reading the records took longer" "delivered; asks \"\$O\"; answers $t1; word_says 000000000009; : >\"\$history.hang\""
+  over "koto hangs at the copies of a run's questions" 2 "$unknown: that took longer" 'delivered; removed r9; : >"$copies.hang"'
+  over "the search of its transcripts hangs" 2 "$blind: that took longer" "delivered; $lost; says r9; "'its grep "case \$* in *-rlF*) exec /bin/sleep 30 ;; esac; exec \$real \"\$@\""'
   # Before a removal it says that the time ran out, and the first look keeps its words.
   # A session that something was found for keeps its reason in all of them.
   for m in over late last; do
     case $m in over) cut_off=$unsure ;; *) cut_off=$no_time ;; esac
-    mode_case "$m" "the time runs out at who called it finished" 2 "$cut_off reading the records took longer than" ': >"$fake/word.hang"'
-    mode_case "$m" "the time runs out at whether a run is gone" 2 "$cut_off ${unknown#"$unsure "}: that took longer than" 'removed r9; : >"$copies.hang"'
+    mode_case "$m" "the time runs out at who called it finished" 2 "$cut_off reading the records took longer than" 'delivered; : >"$fake/word.hang"'
+    mode_case "$m" "the time runs out at whether a run is gone" 2 "$cut_off ${unknown#"$unsure "}: that took longer than" 'delivered; removed r9; : >"$copies.hang"'
     mode_case "$m" "nobody called it finished" 2 "$not nobody has recorded its work as finished" 'edit "$fake/word" ".decisions = []"; cp "$fake/word" "$fake/word.local"'
     mode_case "$m" "koto fails, but in time" 2 "$unsure" 'echo 1 >"$fake/word.rc"'
   done
@@ -2657,7 +2690,7 @@ EOT
   plainly "its instance's name" 'edit "$sess" ".instance_name = \$n | del(.session_name)" --arg n "$wild8"'
   plainly "its starter's name" 'edit "$fake/word" ".decisions[0].decision.subject.what |= sub(\"finished\"; \"keep\")"; jq --arg i "$M" --arg n "$wild" ".session_id = \$i | .session_name = \$n | .instance_path += \"2\"" "$sess" >"$root/.niwa/sessions/$M.json"'
   over "one answer is read, and then koto hangs" 2 "$unsure reading the records took longer" \
-    "asks \"\$O\"; answers $t1; word_says 000000000009; in_unit r5; asks r5; answers $t1; : >\"\$history.hang\""
+    "delivered; asks \"\$O\"; answers $t1; word_says 000000000009; in_unit r5; asks r5; answers $t1; : >\"\$history.hang\""
   # Each look goes by the store that it asks: the question is open in this machine's
   # copy, and answered in the shared store.
   arrived='asks "$O"; cp "$history" "$fake/copy"; word_says; answers '$t2'; mv "$history" "$history.shared"; mv "$fake/copy" "$history.local"; : >"$history"'
@@ -3071,6 +3104,8 @@ b/.git"'
     late "no $t" 2 "$unsure $t isn't installed" 'without "$t"'
   done
   over "no temporary folder" 2 "$unsure" 'without mktemp'
+  # A pass, and the time that it has.
+  unchanged=yes
   name="over: koto hangs"
   start
   : >"$fake/word.hang"
@@ -3513,6 +3548,7 @@ EOF
     : >"$work/err"
     expect 2 "$unsure reading the records took longer"
   done
+  unchanged=
 
   # --- before-remove.sh: which removals it touches ---
   gone() {
@@ -3611,6 +3647,7 @@ EOF
   expect 2 "$not nobody"
 
   # --- before-remove.sh: the time one pass may take ---
+  unchanged=yes
   name="before-remove: koto hangs"
   start
   : >"$fake/questions.hang"
@@ -3836,6 +3873,7 @@ EOF
     run before-remove.sh
     expect 2 "$unsure the time a pass takes can't be noted"
   fi
+  unchanged=
 
   # --- The GitHub token ---
   token=marker-0123456789-token
@@ -5272,7 +5310,7 @@ END
 
     case $m in late | last) cut_off=$no_time ;; *) cut_off=$unsure ;; esac
     mode_case "$m" "koto hangs at what became of it" 2 "$cut_off looking at the questions that it passed on, or that wait on it, took longer than" \
-      'asks "anchor-$C" person:owner "$C"; passes "$O"; : >"$history.hang"'
+      'delivered; asks "anchor-$C" person:owner "$C"; passes "$O"; : >"$history.hang"'
     # The text of a question isn't told, also when the look at it fails.
     mode_case "$m" "a question for it, half of it readable" 2 "$unsure koto can't say what became of $waits" \
       'asks "anchor-$C" "session:$O" "$C"; printf "{\"v\": 1, \"words\": \"some secret words\"" >"$history"'
@@ -5615,6 +5653,7 @@ if [ "${2-}" = koto ]; then
     exit 1
   }
   shell=$(command -v sh)
+  unchanged=yes
   # k ANCHOR FOLDER ARGS...: koto as that session calls it there.
   k() {
     local who=$1 at=$2
