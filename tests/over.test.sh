@@ -252,6 +252,7 @@ by hand: others/r1/request.jsonl
 by hand: requests
 requests/REQUEST/request.jsonl
 by hand: requests/REQUEST/request.jsonl.old
+by hand: sessions
 sessions/RUN
 by hand: sessions/RUN/ctx/koto/aimed/ID/.lock
 by hand: sessions/RUN/ctx/koto/aimed/ID/000000000009.lock
