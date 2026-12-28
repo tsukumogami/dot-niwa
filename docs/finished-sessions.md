@@ -914,6 +914,10 @@ removes by hand goes without a copy, as before.
 - **Only the session that made a koto request closes it,** and only the session
   that started a worker calls it finished, with `finished.sh`. A worker does
   neither for itself.
+- **On macOS, a `requests` folder of koto's that is itself a link** keeps every
+  session that its manager hasn't called finished, as soon as any request is in
+  it. A closed koto request isn't enough there, and neither is the line
+  `automatic`.
 - **What a nested koto run still owes belongs into the worker's own result.**
 - **A worker that also opened a koto request of its own** stays with `on` alone,
   even if the request it got from its manager is closed as resolved. It goes only
