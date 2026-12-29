@@ -54,7 +54,7 @@ fail=0
 ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 
-work=$(mktemp -d)
+work=$(mktemp -d) || { echo "no temporary folder could be made" >&2; exit 1; }
 trap 'rm -rf "$work"' EXIT
 
 echo "niwa: $("$niwa" --version 2>&1 | head -1)"

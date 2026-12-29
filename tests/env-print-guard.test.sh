@@ -35,7 +35,7 @@ fi
 pass=0
 fail=0
 
-work=$(mktemp -d)
+work=$(mktemp -d) || { echo "no temporary folder could be made" >&2; exit 1; }
 trap 'rm -rf "$work"' EXIT
 
 # Nothing here calls koto, and every hook run gets an empty environment. A

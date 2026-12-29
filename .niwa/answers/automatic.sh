@@ -38,6 +38,16 @@
 # Anything else, and a state that isn't known here, keeps the session.
 checking="verification verification_plan verification_ready verification_deferred ci_monitor ci_pass_counting"
 
+# in_log PATTERN: the lines of $log that have it, in $tmp/out, and one more as the last,
+# which jq_whole looks for and takes away: grep may end well although a full disk swallowed
+# its answer. macOS's grep can end with 0 although it couldn't read one of the files.
+in_log() {
+  { echo '{"type":"transitioned","end":{"type":"variable_captured"}}' >"$tmp/log.end"; } 2>/dev/null ||
+    unsure "the temporary folder can't be written to"
+  run grep -hE "$1" "$log" "$tmp/log.end" && [ ! -s "$tmp/err" ]
+}
+jq_whole='def whole: if .[-1].end.type? == "variable_captured" then .[:-1] else error("odd") end; '
+
 # last_result NAME STATE: reads the end of a run from its own log, where koto
 # keeps it: the pull request it names, or none, in $named_pr, the state it was in
 # before the end, in $before, and in $waits whether it still waits for a person
@@ -46,13 +56,13 @@ checking="verification verification_plan verification_ready verification_deferre
 last_result() {
   log=${KOTO_HOME:-$HOME/.koto}/sessions/$1/koto-$1.state.jsonl
   [ -f "$log" ] && [ ! -L "$log" ] || unsure "the log of this session's koto run $1 can't be read"
-  run grep -E '"type": ?"(transitioned|directed_transition|rewound|request_store\.result)"' "$log" ||
+  in_log '"type": ?"(transitioned|directed_transition|rewound|request_store\.result)"' ||
     unsure "the log of this session's koto run $1 can't be read"
   # The end the log gives has to be the one koto listed, and the result has to
   # come after it. release_issue only gives the issue back.
   # shellcheck disable=SC2016
-  word jq -rs --arg s "$2" "$jq_owed"'
-    to_entries as $e
+  word jq -rs --arg s "$2" "$jq_owed$jq_whole"'
+    whole | to_entries as $e
     | [$e[] | select(.value.type | IN("transitioned", "directed_transition", "rewound"))] as $moves
     | ($e | map(select(.value.type == "request_store.result")) | last) as $r
     | ($moves | last) as $end
@@ -85,9 +95,8 @@ owes_nothing() {
 branch_of() {
   log=${KOTO_HOME:-$HOME/.koto}/sessions/$1/koto-$1.state.jsonl
   on_branch=
-  # grep ends with 1 when it finds none.
-  run grep -E '"type": ?"variable_captured"' "$log" || [ "$rc" = 1 ] || unsure "the log of this session's koto run $1 can't be read"
-  word jq -rs '[.[] | select(.type == "variable_captured" and .payload.key == "BRANCH") | .payload.value | select(. != "")] | unique
+  in_log '"type": ?"variable_captured"' || unsure "the log of this session's koto run $1 can't be read"
+  word jq -rs "$jq_whole"'[whole[] | select(.type == "variable_captured" and .payload.key == "BRANCH") | .payload.value | select(. != "")] | unique
     | if length == 1 and (.[0] | type == "string" and test("^[A-Za-z0-9._/+@#=-]+$")) then "on " + .[0] else "unknown" end' "$tmp/out" ||
     unsure "the log of this session's koto run $1 can't be read"
   case $out in "on "*) on_branch=${out#on } ;; esac

@@ -50,7 +50,7 @@ hook=$(cd "$(dirname "$hook")" && pwd)/${hook##*/}
 pass=0
 fail=0
 
-work=$(mktemp -d)
+work=$(mktemp -d) || { echo "no temporary folder could be made" >&2; exit 1; }
 trap 'rm -rf "$work"' EXIT
 
 # The tools a hook run may use, and nothing else. A second set leaves out
