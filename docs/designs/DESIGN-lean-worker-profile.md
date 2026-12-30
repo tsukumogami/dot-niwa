@@ -626,6 +626,11 @@ after the first real dispatch.
 - Unattended workers carry AskUserQuestion, about 1.4K (estimated), that
   they can't use: shirabe's pre-action guard denies it until a person
   attaches and types.
+- Denying the browser tools broke sessions that needed them: `/chrome`
+  reported a connected browser while the tools stayed denied. A later profile,
+  `worker-browser`, carries the same trim without that deny and replaced
+  `worker-lean` as the default. `worker-lean` stays declared for the launches
+  that name it.
 - Some browser cost remains outside niwa's keys. With the browser tools
   dropped, the system prompt still carries the Chrome automation guidance
   section, and the `anthropic-skills:chrome-browser` skill is still listed.
