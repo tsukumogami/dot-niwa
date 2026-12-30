@@ -35,6 +35,9 @@ ceiling = ["merge-pr", "close-issue", "cut-release"]
 
 [authority.roles.coordinator]
 authorities = ["merge-pr", "close-issue", "cut-release"]
+# Lets the role edit this file in an instance's dot-niwa checkout and in niwa
+# worktrees of it.
+writes      = ["public/dot-niwa/.niwa/workspace.toml"]
 
 # --- Gate ---
 
